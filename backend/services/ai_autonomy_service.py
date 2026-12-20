@@ -123,6 +123,7 @@ def autonomie_grundlage(
     project_id: str | None = None,
 ) -> AiAutonomyGrant | None:
     """Die Freigabe, die diese Aktion trägt — oder ``None``, wenn keine sie trägt."""
+    from services import ai_worker_limits
     from services.ai_tool_registry import ALWAYS_CONFIRM_TOOLS
 
     if tool_name in ALWAYS_CONFIRM_TOOLS:
@@ -132,7 +133,7 @@ def autonomie_grundlage(
     grant = resolve_grant(db, user_id=user.id, server_id=server_id, project_id=project_id)
     if grant is None or not grant.enabled:
         return None
-    if grant.max_actions_per_hour <= 0:
+    if ai_worker_limits.autonomie_aktionen_pro_stunde() <= 0:
         return None
     return grant
 
@@ -147,6 +148,8 @@ def autonomy_allows(
     now: datetime | None = None,
 ) -> bool:
     """Entscheidet, ob dieser eine Vorschlag ohne Bestaetigung laufen darf."""
+    from services import ai_worker_limits
+
     grant = autonomie_grundlage(
         db, user=user, server_id=server_id, tool_name=tool_name, project_id=project_id
     )
@@ -164,7 +167,8 @@ def autonomy_allows(
         "project_create",
     ):
         return True
-    return hourly_usage(db, user_id=user.id, now=now) < grant.max_actions_per_hour
+    panel_limit = ai_worker_limits.autonomie_aktionen_pro_stunde()
+    return hourly_usage(db, user_id=user.id, now=now) < panel_limit
 
 
 def set_grant(

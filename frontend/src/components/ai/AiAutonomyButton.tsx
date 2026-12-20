@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { aiApi, type AiAutonomyGrant } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
-import { Ankerfenster, Button, Dropdown, NumberStepper, Switch } from '@maunting/ui'
+import { Ankerfenster, Dropdown, Switch } from '@maunting/ui'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
@@ -49,7 +49,6 @@ export function AiAutonomyButton({
   // sie deshalb nicht, sondern leitet den Klick an das erste bedienbare Element
   // darin weiter — beim Stepper ist das der **Minus**-Knopf.
   const scopeId = useId()
-  const budgetId = useId()
 
   const serverId = nurPanel || scope === PANEL_SCOPE ? null : Number(scope)
   const grant = grants.find((row) => row.server_id === serverId) ?? null
@@ -201,29 +200,9 @@ export function AiAutonomyButton({
         </div>
 
         {enabled && !nurPanel && (
-          <div className="mt-3 space-y-2">
-            <div>
-              <label htmlFor={budgetId} className="mb-1 block text-xs text-on-surface-variant">
-                {t('ai.autonomy.budget')}
-              </label>
-              <NumberStepper
-                id={budgetId}
-                value={budget}
-                min={0}
-                max={1000}
-                step={1}
-                disabled={busy}
-                onValueChange={(next) => setBudget(Number(next) || 0)}
-                aria-label={t('ai.autonomy.budget')}
-              />
-            </div>
-            <p className="text-xs text-on-surface-variant">
-              {t('ai.autonomy.budgetHint', { used: grant?.used_last_hour ?? 0 })}
-            </p>
-            <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void save(true, budget)}>
-              {t('ai.autonomy.save')}
-            </Button>
-          </div>
+          <p className="mt-2 text-xs text-on-surface-variant">
+            {t('ai.autonomy.budgetHint', { used: grant?.used_last_hour ?? 0 })}
+          </p>
         )}
 
         {enabled && nurPanel && (
