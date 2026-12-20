@@ -213,6 +213,10 @@ class PassPlanResponse(BaseModel):
     description: str | None = None
     accent_color: str
     badge_label: str | None = None
+    icon_url: str | None = None
+    icon_static_url: str | None = None
+    icon_is_animated: bool = False
+    icon_version: str | None = None
     sort_order: int
     is_default_free: bool
     is_featured: bool
@@ -396,3 +400,7 @@ class PassProfileSummaryResponse(BaseModel):
     badge_text: str | None = None
     accent_color: str = "#10b981"
     is_paid: bool = False
+    icon_url: str | None = None
+    icon_static_url: str | None = None
+    icon_is_animated: bool = False
+    icon_version: str | None = None

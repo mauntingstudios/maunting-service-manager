@@ -20,6 +20,7 @@ import {
   formatPassStorageMb,
   formatPassTokens,
 } from '@/components/passes/passHelpers'
+import { PassPlanIcon } from '@/components/passes/PassPlanIcon'
 
 export function maxYearlySavingsPercent(plans: PassPlanDto[]): number {
   let best = 0
@@ -624,7 +625,17 @@ export function PassPricingSection({
                   </span>
                 )}
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-headline text-lg font-bold text-on-surface">{plan.name}</h3>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <PassPlanIcon
+                      iconUrl={plan.icon_url}
+                      planSlug={plan.slug}
+                      planName={plan.name}
+                      size="sm"
+                      iconClassName="text-primary"
+                      decorative
+                    />
+                    <h3 className="truncate font-headline text-lg font-bold text-on-surface">{plan.name}</h3>
+                  </div>
                   {inlineBadge && (
                     <Badge variant={isCurrent ? 'default' : 'info'}>{inlineBadge}</Badge>
                   )}

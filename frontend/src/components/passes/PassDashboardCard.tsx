@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Award } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { Badge } from '@maunting/ui'
 import { getPassesOverview } from '@/api/passes'
 import { useHasPermission } from '@/hooks/useHasPermission'
@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { getPassBrandName, usePassSummaryStore } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { formatPassStorageMb, formatPassTokens } from './passHelpers'
+import { PassPlanIcon } from './PassPlanIcon'
 
 /**
  * Kompakte Pass-Kachel für das Web- und MSS-Dashboard.
@@ -60,8 +61,16 @@ export function PassDashboardCard() {
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-primary/30 bg-primary/15 text-primary">
-            <Award className="h-5 w-5" aria-hidden="true" />
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-primary/30 bg-primary/15 text-primary overflow-hidden p-1">
+            <PassPlanIcon
+              iconUrl={plan?.icon_url}
+              planSlug={plan?.slug}
+              planName={plan?.name}
+              size="md"
+              className="h-full w-full"
+              iconClassName="h-5 w-5"
+              decorative
+            />
           </span>
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">

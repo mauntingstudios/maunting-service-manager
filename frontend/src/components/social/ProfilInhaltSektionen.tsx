@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Award, Clock } from 'lucide-react'
+import { Clock } from 'lucide-react'
 
 import type { PublicProfileResponse } from '@/api/social'
 import { Meilensteine } from '@/components/social/Meilensteine'
 import { Nutzungszeit } from '@/components/social/Nutzungszeit'
+import { PassPlanIcon } from '@/components/passes/PassPlanIcon'
 import { Badge } from '@maunting/ui'
 
 export interface ProfilInhaltSektionenProps {
@@ -71,7 +72,14 @@ export function ProfilInhaltSektionen({
         <section className="msm-panel p-6 space-y-3" aria-labelledby="profil-passes">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Award className="h-5 w-5 text-secondary" aria-hidden="true" />
+              <PassPlanIcon
+                iconUrl={passSummary.icon_url}
+                planSlug={passSummary.plan_slug}
+                planName={passSummary.plan_name}
+                size="sm"
+                iconClassName="h-5 w-5 text-secondary"
+                decorative
+              />
               <h2 id="profil-passes" className="font-headline text-title-lg font-semibold text-on-surface">
                 {passSummary.brand_name}
               </h2>

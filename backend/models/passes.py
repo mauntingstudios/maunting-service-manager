@@ -96,6 +96,12 @@ class PassPlan(Base):
         String(24), default="#10b981", nullable=False
     )
     badge_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    icon_filename: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    icon_static_filename: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    icon_is_animated: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    icon_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_default_free: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False

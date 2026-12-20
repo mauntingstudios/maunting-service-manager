@@ -38,6 +38,7 @@ from services import (
     ai_usage_service,
     audit_service,
     pass_entitlement_service,
+    pass_icon_service,
     rechtevergabe_service,
     role_service,
     shop_order_service,
@@ -220,6 +221,7 @@ def _serialize_plan(
         "description": plan.description,
         "accent_color": plan.accent_color,
         "badge_label": plan.badge_label,
+        **pass_icon_service.build_pass_icon_urls(plan),
         "sort_order": int(plan.sort_order),
         "is_default_free": bool(plan.is_default_free),
         "is_featured": bool(plan.is_featured),
@@ -1199,6 +1201,7 @@ def get_profile_pass_summary(db: Session, user_id: int) -> dict[str, Any] | None
         "badge_text": plan.profile_badge_text,
         "accent_color": plan.accent_color,
         "is_paid": not plan.is_default_free,
+        **pass_icon_service.build_pass_icon_urls(plan),
     }
 
 
@@ -1633,6 +1636,8 @@ def delete_plan_admin(db: Session, actor: User, plan_id: int) -> None:
         )
 
     slug = plan.slug
+    old_icon = plan.icon_filename
+    old_static_icon = plan.icon_static_filename
     db.delete(plan)
     audit_service.record_privileged_action(
         db,
@@ -1643,6 +1648,104 @@ def delete_plan_admin(db: Session, actor: User, plan_id: int) -> None:
         details={"slug": slug},
     )
     db.commit()
+    pass_icon_service.delete_pass_icon_files(old_icon, old_static_icon)
+
+
+def _subscriber_count(db: Session, plan_id: int) -> int:
+    return int(
+        db.query(func.count(UserPassSubscription.id))
+        .filter(
+            UserPassSubscription.plan_id == plan_id,
+            UserPassSubscription.status.in_(("active", "past_due")),
+        )
+        .scalar()
+        or 0
+    )
+
+
+def upload_plan_icon_admin(
+    db: Session,
+    actor: User,
+    plan_id: int,
+    raw_bytes: bytes,
+) -> dict[str, Any]:
+    plan = db.query(PassPlan).filter(PassPlan.id == plan_id).first()
+    if plan is None:
+        raise PassNotFoundError("Pass-Stufe nicht gefunden.")
+
+    old_icon = plan.icon_filename
+    old_static_icon = plan.icon_static_filename
+    new_icon, new_static, is_animated, version = pass_icon_service.save_pass_icon(
+        plan.id, raw_bytes
+    )
+
+    plan.icon_filename = new_icon
+    plan.icon_static_filename = new_static
+    plan.icon_is_animated = is_animated
+    plan.icon_version = version
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor.id,
+        action="passes.plan.icon_updated",
+        target_type="pass_plan",
+        target_id=plan.id,
+        details={"slug": plan.slug, "is_animated": is_animated},
+    )
+    try:
+        db.commit()
+    except Exception:
+        pass_icon_service.delete_pass_icon_files(new_icon, new_static)
+        raise
+    db.refresh(plan)
+    pass_icon_service.delete_pass_icon_files(old_icon, old_static_icon)
+    return _serialize_plan(plan, subscriber_count=_subscriber_count(db, plan.id), include_roles=True)
+
+
+def delete_plan_icon_admin(
+    db: Session,
+    actor: User,
+    plan_id: int,
+) -> dict[str, Any]:
+    plan = db.query(PassPlan).filter(PassPlan.id == plan_id).first()
+    if plan is None:
+        raise PassNotFoundError("Pass-Stufe nicht gefunden.")
+
+    old_icon = plan.icon_filename
+    old_static_icon = plan.icon_static_filename
+    plan.icon_filename = None
+    plan.icon_static_filename = None
+    plan.icon_is_animated = False
+    plan.icon_version = None
+    audit_service.record_privileged_action(
+        db,
+        user_id=actor.id,
+        action="passes.plan.icon_deleted",
+        target_type="pass_plan",
+        target_id=plan.id,
+        details={"slug": plan.slug},
+    )
+    db.commit()
+    db.refresh(plan)
+    pass_icon_service.delete_pass_icon_files(old_icon, old_static_icon)
+    return _serialize_plan(plan, subscriber_count=_subscriber_count(db, plan.id), include_roles=True)
+
+
+def get_plan_icon_asset(
+    db: Session,
+    plan_id: int,
+    *,
+    static: bool = False,
+    version: str | None = None,
+) -> tuple[bytes, str, bool]:
+    plan = db.query(PassPlan).filter(PassPlan.id == plan_id).first()
+    if plan is None or not plan.icon_filename:
+        raise PassNotFoundError("Pass-Stufen-Icon nicht gefunden.")
+    result = pass_icon_service.read_pass_icon_bytes(plan, static=static)
+    if result is None:
+        raise PassNotFoundError("Pass-Stufen-Icon nicht gefunden.")
+    raw, etag = result
+    is_versioned = bool(version and plan.icon_version and version == plan.icon_version)
+    return raw, etag, is_versioned
 
 
 def reset_default_plans_admin(db: Session, actor: User) -> list[dict[str, Any]]:

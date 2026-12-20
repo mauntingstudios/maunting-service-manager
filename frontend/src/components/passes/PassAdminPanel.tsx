@@ -29,6 +29,7 @@ import {
   RevokePlanDialog,
 } from './PassAdminDialogs'
 import { PassCosmeticsTab } from './PassCosmeticsTab'
+import { PassPlanIcon } from './PassPlanIcon'
 import {
   formatPassCurrency,
   formatPassStorageMb,
@@ -167,24 +168,35 @@ export function PassAdminPanel({
               >
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-headline text-base font-bold text-on-surface">
-                          {plan.name}
-                        </h3>
-                        {plan.is_default_free && (
-                          <Badge variant="info">{t('passes.admin.defaultFreeBadge')}</Badge>
-                        )}
-                        {plan.is_featured && (
-                          <Badge variant="success">{t('passes.admin.featuredBadge')}</Badge>
-                        )}
-                        {!plan.active && (
-                          <Badge variant="warning">{t('settings.shop.inaktiv')}</Badge>
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <PassPlanIcon
+                        iconUrl={plan.icon_url}
+                        planSlug={plan.slug}
+                        planName={plan.name}
+                        size="md"
+                        className="mt-0.5"
+                        iconClassName="text-primary"
+                        decorative
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-headline text-base font-bold text-on-surface">
+                            {plan.name}
+                          </h3>
+                          {plan.is_default_free && (
+                            <Badge variant="info">{t('passes.admin.defaultFreeBadge')}</Badge>
+                          )}
+                          {plan.is_featured && (
+                            <Badge variant="success">{t('passes.admin.featuredBadge')}</Badge>
+                          )}
+                          {!plan.active && (
+                            <Badge variant="warning">{t('settings.shop.inaktiv')}</Badge>
+                          )}
+                        </div>
+                        {plan.tagline && (
+                          <p className="mt-0.5 text-xs text-on-surface-variant">{plan.tagline}</p>
                         )}
                       </div>
-                      {plan.tagline && (
-                        <p className="mt-0.5 text-xs text-on-surface-variant">{plan.tagline}</p>
-                      )}
                     </div>
                     <div className="text-right text-xs tabular-nums">
                       <div className="font-semibold text-on-surface">

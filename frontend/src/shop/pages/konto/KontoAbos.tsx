@@ -30,6 +30,7 @@ import {
   formatPassSubscriptionStatus,
   usePassSubscriptionActions,
 } from '@/components/passes/passSubscriptionActions'
+import { PassPlanIcon } from '@/components/passes/PassPlanIcon'
 import { still } from '@/lib/still'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { usePassSummaryStore } from '@/stores/passSummaryStore'
@@ -400,16 +401,14 @@ export function KontoAbos() {
             className="msm-card space-y-3 rounded-2xl border border-outline-variant/30 bg-surface-container-low/80 p-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <span
-                  aria-hidden="true"
-                  className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
-                    passSub.status === 'active'
-                      ? 'bg-status-success'
-                      : passSub.status === 'past_due'
-                        ? 'bg-status-warning'
-                        : 'bg-outline'
-                  }`}
+              <div className="flex min-w-0 items-center gap-2.5">
+                <PassPlanIcon
+                  iconUrl={passOverview?.current_plan?.icon_url}
+                  planSlug={passSub.plan_slug}
+                  planName={passSub.plan_name}
+                  size="sm"
+                  iconClassName="text-primary"
+                  decorative
                 />
                 <div className="min-w-0">
                   <p className="font-headline text-sm font-semibold text-on-surface">

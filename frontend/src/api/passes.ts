@@ -33,6 +33,10 @@ export interface PassProfileSummaryResponse {
   badge_text?: string | null
   accent_color: string
   is_paid: boolean
+  icon_url?: string | null
+  icon_static_url?: string | null
+  icon_is_animated?: boolean
+  icon_version?: string | null
 }
 
 export interface PassPlanCosmeticAssignment {
@@ -82,6 +86,10 @@ export interface PassPlanDto {
   description?: string | null
   accent_color: string
   badge_label?: string | null
+  icon_url?: string | null
+  icon_static_url?: string | null
+  icon_is_animated?: boolean
+  icon_version?: string | null
   sort_order: number
   is_default_free: boolean
   is_featured: boolean
@@ -157,6 +165,10 @@ export type PassPlanWritePayload = Omit<
   | 'roles'
   | 'has_ai_role'
   | 'has_linked_roles'
+  | 'icon_url'
+  | 'icon_static_url'
+  | 'icon_is_animated'
+  | 'icon_version'
 >
 
 export interface PassSubscriptionDto {
@@ -318,6 +330,21 @@ export function updatePassPlanAdmin(
 
 export function deletePassPlanAdmin(planId: number): Promise<void> {
   return api<void>(`/passes/admin/plans/${planId}`, { method: 'DELETE' })
+}
+
+export function uploadPassPlanIconAdmin(planId: number, file: File): Promise<PassPlanDto> {
+  const form = new FormData()
+  form.append('file', file)
+  return api<PassPlanDto>(`/passes/admin/plans/${planId}/icon`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function deletePassPlanIconAdmin(planId: number): Promise<PassPlanDto> {
+  return api<PassPlanDto>(`/passes/admin/plans/${planId}/icon`, {
+    method: 'DELETE',
+  })
 }
 
 export function resetDefaultPassPlansAdmin(): Promise<PassPlanDto[]> {

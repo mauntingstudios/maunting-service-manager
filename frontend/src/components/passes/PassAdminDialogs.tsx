@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { X } from 'lucide-react'
+import { RotateCcw, Upload, X } from 'lucide-react'
 import {
+  Badge,
   Button,
   ColorPicker,
   Dialog,
@@ -17,10 +18,12 @@ import {
 import {
   assignPassPlanAdmin,
   createPassPlanAdmin,
+  deletePassPlanIconAdmin,
   listPassAiProvidersAdmin,
   revokePassPlanAdmin,
   searchPassUsersAdmin,
   updatePassPlanAdmin,
+  uploadPassPlanIconAdmin,
   type PassAdminSubscriberEntry,
   type PassAiProviderOption,
   type PassPlanCosmeticAssignment,
@@ -33,6 +36,7 @@ import type { RoleAiModelAccessItem } from '@/api/ai'
 import { rbacApi } from '@/api/rbac'
 import type { Role } from '@/types/permissions'
 import { ModellFreigabeEditor } from '@/components/ai/ModellFreigabeEditor'
+import { PassPlanIcon } from './PassPlanIcon'
 import {
   SuchMehrfachauswahl,
   type SuchMehrfachauswahlOption,
@@ -100,6 +104,9 @@ function PlanField({
     </div>
   )
 }
+
+const MAX_PLAN_ICON_BYTES = 5 * 1024 * 1024
+const ALLOWED_PLAN_ICON_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 export interface PlanFormDialogProps {
   open: boolean
@@ -175,6 +182,18 @@ export function PlanFormDialog({
   const [cosmeticSearch, setCosmeticSearch] = useState('')
   const [cosmeticsLoading, setCosmeticsLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const iconInputRef = useRef<HTMLInputElement | null>(null)
+  const [iconUrl, setIconUrl] = useState<string | null>(null)
+  const [iconIsAnimated, setIconIsAnimated] = useState(false)
+  const [pendingIconFile, setPendingIconFile] = useState<File | null>(null)
+  const [pendingIconPreviewUrl, setPendingIconPreviewUrl] = useState<string | null>(null)
+  const [iconBusy, setIconBusy] = useState(false)
+
+  useEffect(() => {
+    return () => {
+      if (pendingIconPreviewUrl) URL.revokeObjectURL(pendingIconPreviewUrl)
+    }
+  }, [pendingIconPreviewUrl])
 
   useEffect(() => {
     if (!open) return
@@ -325,6 +344,13 @@ export function PlanFormDialog({
     }
     setCosmeticSearch('')
     setRoleSearch('')
+    setPendingIconFile(null)
+    setPendingIconPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return null
+    })
+    setIconUrl(initial?.icon_url ?? null)
+    setIconIsAnimated(Boolean(initial?.icon_is_animated))
   }, [open, initial])
 
   useEffect(() => {
@@ -583,7 +609,18 @@ export function PlanFormDialog({
         await updatePassPlanAdmin(initial.id, payload)
         toast.success(t('passes.admin.planUpdated'))
       } else {
-        await createPassPlanAdmin(payload)
+        const created = await createPassPlanAdmin(payload)
+        if (pendingIconFile) {
+          try {
+            await uploadPassPlanIconAdmin(created.id, pendingIconFile)
+          } catch (uploadErr: unknown) {
+            toast.error(
+              uploadErr instanceof SanitizedApiError
+                ? uploadErr.message
+                : t('passes.admin.icon.uploadAfterCreateFailed'),
+            )
+          }
+        }
         toast.success(t('passes.admin.planCreated'))
       }
       onOpenChange(false)
@@ -594,6 +631,72 @@ export function PlanFormDialog({
       setSaving(false)
     }
   }
+
+  const handleSelectIconFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (file.type && !ALLOWED_PLAN_ICON_TYPES.has(file.type)) {
+      toast.error(t('passes.admin.icon.invalidType'))
+      return
+    }
+    if (file.size > MAX_PLAN_ICON_BYTES) {
+      toast.error(t('passes.admin.icon.tooLarge'))
+      return
+    }
+
+    if (initial) {
+      setIconBusy(true)
+      try {
+        const updated = await uploadPassPlanIconAdmin(initial.id, file)
+        setIconUrl(updated.icon_url ?? null)
+        setIconIsAnimated(Boolean(updated.icon_is_animated))
+        toast.success(t('passes.admin.icon.uploaded'))
+        onSaved()
+      } catch (err: unknown) {
+        toast.error(err instanceof SanitizedApiError ? err.message : t('common.saveFailed'))
+      } finally {
+        setIconBusy(false)
+      }
+      return
+    }
+
+    setPendingIconFile(file)
+    setIconIsAnimated(file.type === 'image/gif')
+    setPendingIconPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return URL.createObjectURL(file)
+    })
+  }
+
+  const handleRemoveIcon = async () => {
+    if (pendingIconFile) {
+      setPendingIconFile(null)
+      setIconIsAnimated(false)
+      setPendingIconPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return null
+      })
+      return
+    }
+    if (!initial || !iconUrl) return
+    setIconBusy(true)
+    try {
+      const updated = await deletePassPlanIconAdmin(initial.id)
+      setIconUrl(updated.icon_url ?? null)
+      setIconIsAnimated(Boolean(updated.icon_is_animated))
+      toast.success(t('passes.admin.icon.removed'))
+      onSaved()
+    } catch (err: unknown) {
+      toast.error(err instanceof SanitizedApiError ? err.message : t('common.deleteFailed'))
+    } finally {
+      setIconBusy(false)
+    }
+  }
+
+  const effectivePreviewIconUrl = pendingIconPreviewUrl ?? iconUrl
+  const effectivePreviewSlug = initial?.slug ?? name.trim().toLowerCase()
+  const hasCustomOrPendingIcon = Boolean(pendingIconFile || iconUrl)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -606,6 +709,74 @@ export function PlanFormDialog({
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="max-h-[72vh] space-y-5 overflow-y-auto p-6 text-sm">
+            {/* Stufen-Icon */}
+            <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('passes.admin.icon.title')}
+                </h3>
+                {iconIsAnimated && (
+                  <Badge variant="info">{t('passes.admin.icon.animatedBadge')}</Badge>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-2xl border border-outline-variant/40 bg-surface-container p-1.5">
+                  <PassPlanIcon
+                    iconUrl={effectivePreviewIconUrl}
+                    planSlug={effectivePreviewSlug}
+                    planName={name || initial?.name}
+                    size="lg"
+                    className="h-full w-full"
+                    iconClassName="text-primary"
+                    decorative
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <input
+                    ref={iconInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="sr-only"
+                    aria-label={t('passes.admin.icon.title')}
+                    onChange={(e) => void handleSelectIconFile(e)}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={saving || iconBusy}
+                      className="gap-1.5"
+                      onClick={() => iconInputRef.current?.click()}
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {hasCustomOrPendingIcon
+                          ? t('passes.admin.icon.replace')
+                          : t('passes.admin.icon.upload')}
+                      </span>
+                    </Button>
+                    {hasCustomOrPendingIcon && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={saving || iconBusy}
+                        className="gap-1.5 text-status-destructive hover:bg-status-destructive/10"
+                        onClick={() => void handleRemoveIcon()}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t('passes.admin.icon.reset')}</span>
+                      </Button>
+                    )}
+                  </div>
+                  <p className="text-xs text-on-surface-variant">
+                    {t('passes.admin.icon.hint')}
+                  </p>
+                </div>
+              </div>
+            </section>
+
             {/* KI-Einstellungen */}
             <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
