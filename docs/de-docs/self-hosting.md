@@ -1420,7 +1420,8 @@ angefasst — auch dann nicht, wenn der Lauf nur an seinem Rundenbudget endete.
   deaktiviert, arbeitet Guardian vollständig isoliert als regelbasierter
   Sicherheitsdienst: es werden keinerlei KI-Token verbraucht, keine automatischen
   Reparaturaufträge gestartet und sämtliche Guardian-Werkzeuge
-  (`read_guardian_incidents`, `propose_guardian_tuning`) sind backendseitig
+  (`read_guardian_incidents`, `propose_guardian_tuning`,
+  `propose_guardian_incident_delete`) sind backendseitig
   gesperrt und aus allen Chat- und Modell-Prompts getrennt.
 - **Die Reparatur läuft in einem eigenen Fenster**, nicht im Dauerchat. Jeder
   Benutzer hat zwei Unterhaltungen: den Chat und das Guardian-Fenster

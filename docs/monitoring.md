@@ -205,12 +205,21 @@ Status incidents are reachable through the API:
   and `status`
 - `POST /api/monitoring/incidents/{incident_id}/updates` with `status` and
   `message`
+- `DELETE /api/monitoring/incidents/{incident_id}` (same permission as
+  resolving, audit `monitoring.incident.delete`)
+- `DELETE /api/servers/{server_id}/incidents/{inc_id}` for Guardian incidents
+  (permission `server.start` like resolving, audit `guardian.incident.delete`,
+  change event `recovery`)
 
 Customers need `monitoring.status_page.manage` and only see their own
 incidents; operators need `monitoring.operator.manage`. Manual incidents are
 linked to the matching status page and appear there like automatic incidents;
 every change adds a timeline update and an audit entry
-(`monitoring.incident.create/update`). Automatic incidents still come from
+(`monitoring.incident.create/update`). Incidents can also be deleted in the UI
+and via AI; deletion always requires confirmation and the same permissions as
+resolving. Deletion removes dependent timeline updates and clears delivery
+references; Guardian incidents are removed together with their delivery, AI
+note and repair entries. Automatic incidents still come from
 alert evaluation when a public target with a status page reaches the failure
 threshold. The three alert values (`alert_failure_threshold`,
 `alert_recovery_threshold`, `alert_cooldown_seconds`) can also be set per
@@ -324,7 +333,8 @@ For monitoring outside maintenance, the AI follows the same rules as the panel: 
 
 - `read_monitoring_overview` (`global_read`): reads status page, incidents, targets, alert channels, deliveries, and quotas for permitted scopes (operator and/or customer).
 - `propose_monitoring_status_page`: proposes status page settings updates (title, description, visibility, alert thresholds) as well as setting, verifying, or removing a custom domain.
-- `propose_monitoring_incident`: creates manual incidents or updates/resolves them (`investigating`, `identified`, `monitoring`, `resolved`).
+- `propose_monitoring_incident`: creates manual incidents, updates/resolves them (`investigating`, `identified`, `monitoring`, `resolved`), or deletes them (`action="delete"`, always confirmation-required, same permissions as resolving).
+- `propose_guardian_incident_delete`: deletes a server's Guardian incident together with its delivery, AI note and repair entries; requires `ai.monitoring.manage` and `server.start`, the Guardian AI integration switched on, and is always confirmation-required (`immer_bestaetigen=True`).
 - `propose_monitoring_target`: creates, updates, or deletes monitoring targets (free operator `http`/`tcp` targets or customer server targets; managed operator targets remain read-only).
 - `propose_monitoring_alert_channel`: creates, updates, deletes, or tests email and Discord alert channels (Discord webhook URLs are never exposed in previews, logs, or responses).
 

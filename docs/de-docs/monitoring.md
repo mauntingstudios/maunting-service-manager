@@ -215,12 +215,22 @@ Statusvorfälle sind über die API erreichbar:
   und `status`
 - `POST /api/monitoring/incidents/{incident_id}/updates` mit `status` und
   `message`
+- `DELETE /api/monitoring/incidents/{incident_id}` (Recht wie beim Auflösen,
+  Audit `monitoring.incident.delete`)
+- `DELETE /api/servers/{server_id}/incidents/{inc_id}` für Guardian-Vorfälle
+  (Recht `server.start` wie beim Auflösen, Audit `guardian.incident.delete`,
+  Change-Event `recovery`)
 
 Kunden benötigen `monitoring.status_page.manage` und sehen nur ihre eigenen
 Vorfälle; Betreiber benötigen `monitoring.operator.manage`. Manuelle Vorfälle
 werden mit der jeweiligen Statusseite verknüpft und erscheinen dort wie
 automatische Vorfälle; jede Änderung schreibt ein Update in die Timeline und
-einen Audit-Eintrag (`monitoring.incident.create/update`). Automatische
+einen Audit-Eintrag (`monitoring.incident.create/update`). Vorfälle lassen sich
+in der Oberfläche und über die KI auch löschen; das Löschen verlangt immer eine
+Bestätigung und dieselben Rechte wie das Auflösen. Beim Löschen werden
+abhängige Timeline-Updates entfernt und Zustellverweise gelöst; Guardian-
+Vorfälle werden samt Zustell-, KI-Notiz- und Reparatureinträgen entfernt.
+Automatische
 Vorfälle entstehen weiterhin aus der Alarmauswertung, sobald ein öffentliches
 Ziel mit Statusseite den Ausfallschwellwert erreicht. Die drei Alarmwerte
 (`alert_failure_threshold`, `alert_recovery_threshold`,
@@ -340,7 +350,8 @@ Für den übrigen Monitoring-Bereich gelten dieselben Regeln wie im Panel: Die K
 
 - `read_monitoring_overview` (`global_read`): liest Statusseite, Vorfälle, Prüfziele, Alarmkanäle, Zustellungen und Kontingente im erlaubten Bereich (Betreiber und/oder Kunde).
 - `propose_monitoring_status_page`: schlägt Änderungen an Statusseiten-Einstellungen (Titel, Beschreibung, Sichtbarkeit, Alarmschwellen) sowie Setzen, Prüfen oder Entfernen einer eigenen Domain vor.
-- `propose_monitoring_incident`: legt manuelle Vorfälle an oder aktualisiert bzw. löst sie (`investigating`, `identified`, `monitoring`, `resolved`).
+- `propose_monitoring_incident`: legt manuelle Vorfälle an, aktualisiert bzw. löst sie (`investigating`, `identified`, `monitoring`, `resolved`) oder löscht sie (`action="delete"`, immer bestätigungspflichtig, Rechte wie beim Auflösen).
+- `propose_guardian_incident_delete`: löscht einen Guardian-Vorfall eines Servers samt Zustell-, KI-Notiz- und Reparatureinträgen; benötigt `ai.monitoring.manage` und `server.start` sowie die aktive Guardian-KI-Anbindung und ist immer bestätigungspflichtig (`immer_bestaetigen=True`).
 - `propose_monitoring_target`: legt Prüfziele an, ändert sie oder löscht sie (freie Betreiber-Ziele `http`/`tcp` oder Kunden-Server-Ziele; automatisch verwaltete Betreiber-Ziele bleiben schreibgeschützt).
 - `propose_monitoring_alert_channel`: richtet E-Mail- oder Discord-Alarmkanäle ein, ändert oder löscht sie und sendet Testnachrichten (Discord-Webhook-URLs werden nie in Vorschau, Logs oder Antworten ausgegeben).
 
