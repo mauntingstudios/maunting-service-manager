@@ -1,25 +1,19 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ShieldAlert, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { aiApi, type AiAutonomyGrant } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
-import { Ankerfenster, Dropdown, Switch } from '@maunting/ui'
+import { Ankerfenster, Switch } from '@maunting/ui'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
-const DEFAULT_BUDGET = 10
-const PANEL_SCOPE = 'panel'
-
 /**
- * Autonomer Modus als Schalter **im** Chat statt als Kasten daneben.
+ * Panelweiter Schalter für den autonomen Modus.
  *
- * Im Dokument bedeutet er: Aus = jede KI-Aenderung wird zuerst als Vorschau
- * angelegt und muss bestaetigt werden; An = sie wird direkt uebernommen.
- * Ausserhalb eines Dokuments entfernt er die Rueckfrage vor Aktionen, die
- * Dateien aendern, Server anlegen und Mods installieren koennen. Was er nicht
- * entfernt, steht im Hinweistext: Berechtigungen gelten unveraendert weiter,
- * und destruktive Aktionen bleiben immer bestaetigungspflichtig.
+ * Gilt immer für das gesamte Konto/Panel (`server_id: null`). Das Stundenlimit
+ * wird zentral in den Panel-Einstellungen unter „KI-Agenten- & Sicherheitsgrenzen“
+ * verwaltet.
  */
 export interface ServerOption {
   id: number
@@ -27,85 +21,48 @@ export interface ServerOption {
 }
 
 export function AiAutonomyButton({
-  servers,
   disabled = false,
   bereich = 'panel',
 }: {
-  servers: ServerOption[]
+  servers?: ServerOption[]
   disabled?: boolean
-  /** `docs` blendet die Serverauswahl aus; die Freigabe gilt panelweit. */
+  /** `docs` blendet nur den Hinweistext auf Dokumente um. */
   bereich?: 'panel' | 'docs'
 }) {
   const { t } = useTranslation()
   const nurPanel = bereich === 'docs'
   const [open, setOpen] = useState(false)
-  const [scope, setScope] = useState<string>(PANEL_SCOPE)
   const [grants, setGrants] = useState<AiAutonomyGrant[]>([])
-  const [budget, setBudget] = useState(DEFAULT_BUDGET)
   const [busy, setBusy] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  // Unser `Dropdown` und der `NumberStepper` sind Knopfgruppen, keine
-  // `<select>`/`<input>`-Elemente. Ein umschliessendes `<label>` beschriftet
-  // sie deshalb nicht, sondern leitet den Klick an das erste bedienbare Element
-  // darin weiter — beim Stepper ist das der **Minus**-Knopf.
-  const scopeId = useId()
 
-  const serverId = nurPanel || scope === PANEL_SCOPE ? null : Number(scope)
-  const grant = grants.find((row) => row.server_id === serverId) ?? null
+  const grant = grants.find((row) => row.server_id === null) ?? null
   const enabled = Boolean(grant?.enabled)
-  // Fuer die Anzeige am Knopf zaehlt jede aktive Freigabe, nicht nur die
-  // gerade im Panel ausgewaehlte. Im Dokument gilt nur die panelweite Zeile.
-  const anyEnabled = nurPanel
-    ? grants.some((row) => row.server_id === null && row.enabled)
-    : grants.some((row) => row.enabled)
 
   const load = useCallback(async () => {
     try {
       setGrants(await aiApi.listAutonomyGrants())
     } catch {
-      // Fehlende Freigaben sind der Normalfall; ein Ladefehler darf den Chat
-      // nicht mit einer Fehlermeldung ueberziehen.
       setGrants([])
     }
   }, [])
 
   useEffect(() => { void load() }, [load])
 
-  useEffect(() => {
-    setBudget(grant?.max_actions_per_hour ?? DEFAULT_BUDGET)
-  }, [grant])
-
-  const save = async (nextEnabled: boolean, nextBudget: number) => {
+  const save = async (nextEnabled: boolean) => {
     if (nextEnabled && !enabled) {
       const accepted = await confirm({
         title: t(nurPanel ? 'ai.autonomy.docsConfirmTitle' : 'ai.autonomy.confirmTitle'),
-        message: t(
-          nurPanel
-            ? 'ai.autonomy.docsConfirmPanel'
-            : serverId === null
-              ? 'ai.autonomy.confirmPanel'
-              : 'ai.autonomy.confirmServer',
-        ),
+        message: t(nurPanel ? 'ai.autonomy.docsConfirmPanel' : 'ai.autonomy.confirmPanel'),
         confirmText: t('ai.autonomy.enable'),
         danger: true,
       })
       if (!accepted) return
     }
-    // Auch das **Aus**schalten fragt nach, seit die Freigabe mehr entscheidet
-    // als „ohne Rueckfrage ausfuehren“: sie ist der Schalter, der die
-    // Guardian-Engine die KI wecken laesst. Wer sie abschaltet, hat danach
-    // Server, die nachts stehen bleiben, bis jemand hinsieht — das gehoert
-    // gesagt, bevor es passiert, und nicht erst in der Stoerungsmeldung.
     if (!nextEnabled && enabled) {
       const accepted = await confirm({
         title: t(nurPanel ? 'ai.autonomy.docsDisableTitle' : 'ai.autonomy.disableTitle'),
-        message: t(
-          nurPanel
-            ? 'ai.autonomy.docsDisablePanel'
-            : serverId === null
-              ? 'ai.autonomy.disablePanel'
-              : 'ai.autonomy.disableServer',
-        ),
+        message: t(nurPanel ? 'ai.autonomy.docsDisablePanel' : 'ai.autonomy.disablePanel'),
         confirmText: t('ai.autonomy.disable'),
       })
       if (!accepted) return
@@ -113,15 +70,11 @@ export function AiAutonomyButton({
     setBusy(true)
     try {
       const saved = await aiApi.saveAutonomyGrant({
-        server_id: serverId,
+        server_id: null,
         enabled: nextEnabled,
-        // Der Stunden-Deckel begrenzt Server-Vorschlaege. Fuer Dokumente
-        // zaehlt nur der Schalter; ein alter Wert 0 darf das Einschalten
-        // deshalb nicht ins Leere laufen lassen.
-        max_actions_per_hour: nurPanel ? Math.max(nextBudget, 1) : nextBudget,
       })
       setGrants((current) => [
-        ...current.filter((row) => row.server_id !== serverId),
+        ...current.filter((row) => row.server_id !== null),
         saved,
       ])
       toast.success(t('ai.autonomy.saved'))
@@ -142,7 +95,7 @@ export function AiAutonomyButton({
         aria-expanded={open}
         aria-label={t('ai.autonomy.title')}
         className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-          anyEnabled
+          enabled
             ? 'border-status-warning/50 bg-status-warning/10 text-status-warning'
             : 'border-outline-variant/40 text-on-surface-variant hover:text-on-surface'
         }`}
@@ -161,53 +114,24 @@ export function AiAutonomyButton({
       >
         <h3 className="text-sm font-semibold text-on-surface">{t('ai.autonomy.title')}</h3>
         <p className="mt-1 text-xs leading-5 text-on-surface-variant">
-          {t(
-            nurPanel
-              ? 'ai.autonomy.docsDescription'
-              : serverId === null
-                ? 'ai.autonomy.descriptionPanel'
-                : 'ai.autonomy.descriptionServer',
-          )}
+          {t(nurPanel ? 'ai.autonomy.docsDescription' : 'ai.autonomy.descriptionPanel')}
         </p>
-
-        {!nurPanel && (
-          <div className="mt-3 space-y-1.5">
-            <label htmlFor={scopeId} className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('ai.autonomy.scope')}
-            </label>
-            <Dropdown
-              id={scopeId}
-              value={scope}
-              onChange={setScope}
-              options={[
-                { value: PANEL_SCOPE, label: t('ai.autonomy.scopePanel') },
-                ...servers.map((server) => ({ value: String(server.id), label: server.name })),
-              ]}
-              disabled={busy}
-              aria-label={t('ai.autonomy.scope')}
-            />
-          </div>
-        )}
 
         <div className="mt-3 flex items-center justify-between gap-3">
           <span className="text-sm text-on-surface">{t('ai.autonomy.toggle')}</span>
           <Switch
             checked={enabled}
             disabled={busy}
-            onCheckedChange={(next) => void save(next, budget)}
+            onCheckedChange={(next) => void save(next)}
             aria-label={t('ai.autonomy.toggle')}
           />
         </div>
 
-        {enabled && !nurPanel && (
+        {enabled && (
           <p className="mt-2 text-xs text-on-surface-variant">
-            {t('ai.autonomy.budgetHint', { used: grant?.used_last_hour ?? 0 })}
-          </p>
-        )}
-
-        {enabled && nurPanel && (
-          <p className="mt-2 text-xs text-on-surface-variant">
-            {t('ai.autonomy.docsBudgetHint')}
+            {t(nurPanel ? 'ai.autonomy.docsBudgetHint' : 'ai.autonomy.budgetHint', {
+              used: grant?.used_last_hour ?? 0,
+            })}
           </p>
         )}
 

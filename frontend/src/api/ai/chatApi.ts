@@ -250,7 +250,7 @@ export const chatApi = {
     server_id?: number | null
     project_id?: string | null
     enabled: boolean
-    max_actions_per_hour: number
+    max_actions_per_hour?: number
   }) =>
     api<AiAutonomyGrant>('/ai/autonomy', { method: 'PUT', body: JSON.stringify(payload) }),
   deleteAutonomyGrant: (params: { server_id?: number | null; project_id?: string | null }) => {
