@@ -3,35 +3,17 @@ from __future__ import annotations
 from typing import Protocol
 
 HOTSET = frozenset({
+    "find_tools",
     "list_my_servers",
     "read_server_status",
     "read_server_logs",
     "list_server_files",
-    "search_server_files",
     "read_config",
-    "propose_config_patch",
-    "propose_config_set",
-    "propose_config_update",
-    "analyze_region",
-    "control_region_camera",
-    "web_search",
-    "read_web_page",
     "ask_user",
     "search_docs",
-    # Ohne `read_docs` findet `search_docs` nur Ausschnitte: den Abschnitt
-    # selbst liest erst sie. Bis zum 07.10.2026 kam sie ueber die Seitentitel
-    # in ihrer Beschreibung ins Angebot; seit die nur noch in `search_docs`
-    # stehen, fiel sie bei Fragen wie „Wie funktioniert die Hoster-API?“ aus
-    # den Top 5.
     "read_docs",
-    "calendar_read",
-    "notes_read",
+    "web_search",
     "search_memory",
-    "learn_skill",
-    "worker_start",
-    "execute_server_action",
-    "project_workspace",
-    "project_create",
 })
 
 DOMAIN_PACKS: dict[str, frozenset[str]] = {

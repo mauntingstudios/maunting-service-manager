@@ -22,6 +22,7 @@ ungefaltet — `ai_compaction_service` fasst selbst zusammen und braucht es nich
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -645,6 +646,9 @@ async def stream_responses(
             yield chunk
         return
 
+    if not prompt_cache_key:
+        prompt_cache_key = _default_prompt_cache_key(provider, messages)
+
     if use_websocket and ws_session is not None and provider.provider_kind == "openai":
         payload: dict[str, Any] = {
             "model": model or provider.default_model,
@@ -702,6 +706,23 @@ async def stream_responses(
         prompt_cache_key=prompt_cache_key,
     ):
         yield chunk
+
+
+def _default_prompt_cache_key(provider: Any, messages: list[dict[str, Any]]) -> str | None:
+    """Erzeugt einen stabilen, personenfreien Cache-Schluessel fuer OpenAI/Azure Responses."""
+    kind = getattr(provider, "provider_kind", None)
+    if kind not in ("openai", "azure_openai"):
+        return None
+    system_prefix = ""
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "system":
+            content = msg.get("content")
+            if isinstance(content, str) and content.strip():
+                system_prefix = content[:2000]
+                break
+    pid = str(getattr(provider, "id", "") or "")
+    raw = f"{kind}:{pid}:{system_prefix}".encode("utf-8", errors="ignore")
+    return "msm-" + hashlib.sha256(raw).hexdigest()[:24]
 
 
 def _nie_wiederholen(exc: BaseException) -> bool:

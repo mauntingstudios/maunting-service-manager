@@ -316,11 +316,11 @@ def test_landmarks_use_the_open_map_without_repeating_the_city_report() -> None:
     """Eine Sehenswürdigkeit braucht Geocoding und Fakten, keine zweite Lageanalyse."""
     gehirn = ai_prompt.build(rolle="gehirn")
 
-    assert '`control_region_camera` mit `action: "focus_location"`' in gehirn
-    assert "sowie `web_search`" in gehirn
-    assert "keinen Worker" in gehirn
-    assert "weder Wetter noch Koordinaten" in gehirn
-    assert "zwei bis vier interessante Fakten" in gehirn
+    assert "control_region_camera" in gehirn
+    assert "focus_location" in gehirn
+    assert "web_search" in gehirn
+    assert "ohne Worker" in gehirn
+    assert "Wetter-/Koordinaten-Wiederholung" in gehirn
 
 
 def test_the_brain_answers_worker_questions_from_the_conversation() -> None:
@@ -886,11 +886,11 @@ def test_der_modblock_nennt_den_ort_der_wahrheit() -> None:
     voll = ai_prompt.build(rolle="voll")
 
     assert "Welche Mods aktiv sind, steht allein in der Mod-Liste des Panels" in voll
-    assert "GameUserSettings.ini" in voll
+    assert "INI-Dateien" in voll
     assert "propose_mod_toggle" in voll
     assert "propose_mod_delete" in voll
     # Und die Folge, die den Auftrag erst wirksam macht.
-    assert "erst nach einem Neustart" in voll
+    assert "Neustart vorschlagen" in voll
 
 
 def test_das_gehirn_sieht_selbst_hin_und_delegiert_den_rest() -> None:
@@ -943,7 +943,7 @@ def test_quellen_und_referenzintegritaet() -> None:
     """Erfundene Quellen, Links, DOIs und Prompt-Artefakte sind untersagt."""
     prompt = ai_prompt.build()
     assert "Erfinde niemals Dokumentationsseiten" in prompt
-    assert "Erfinde niemals Quellen, Links, DOIs, ISBNs oder Zitate" in prompt
+    assert "Erfinde niemals Quellen, Links, DOIs, ISBNs, Preise oder Zitate" in prompt
     assert "keine internen Tool-IDs, Prompt-Fragmente oder Suchartefakte" in prompt
 
 
@@ -975,12 +975,10 @@ def test_prompt_entschlackung_capability_gating_und_2026_grounding() -> None:
 def test_websuche_und_rueckfragen_regeln() -> None:
     """WEBSUCHE, RUECKFRAGEN, ERMESSEN und FORMAT decken Recherche, Frageblock und Vergleichskarten ab."""
     voll = ai_prompt.build()
-    assert "web_search` und `read_web_page`" in voll
-    assert "statt den Benutzer selbst suchen zu lassen" in voll
-    assert "Preise, Verfuegbarkeiten oder Versionen" in voll
+    assert "web_search`/`read_web_page`" in voll
     assert "time_range" in voll
-    assert "exakte Modellbezeichnung" in voll
-    assert "unbestaetigten Richtwert" in voll
+    assert "Exakte Modellnamen" in voll
+    assert "unbestaetigte Snippets" in voll
     assert "Blockierende Einzelfrage (`options`" in voll
     assert "Nachgelagerter Frageblock (`questions`" in voll
     assert "vollstaendige erste Empfehlung oder Antwort im Text" in voll

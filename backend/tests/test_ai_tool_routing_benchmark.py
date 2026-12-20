@@ -54,12 +54,13 @@ def test_hit_at_k_offline():
 def test_hotset_always_in_shortlist():
     router = SemanticToolRouterAdapter()
     short = router.select_with_hot("beliebige anfrage", ALLOWED, top_k=5)
+    assert "find_tools" in short
     assert "list_my_servers" in short
-    assert "analyze_region" in short
+    assert "read_server_status" in short
+    assert "read_server_logs" in short
     assert "web_search" in short
     assert "search_memory" in short
-    assert "notes_read" in short
-    assert "learn_skill" in short
+    assert "search_docs" in short
 
 
 def test_routing_is_deterministic():

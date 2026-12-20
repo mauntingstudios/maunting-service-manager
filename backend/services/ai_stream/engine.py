@@ -1320,6 +1320,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 current_usage = StreamUsage()
                 continue
 
+            vorher_msg_len = len(provider_messages)
             denknaht = await ai_stream._leserunde_ausfuehren(
                 user_id=user_id,
                 conversation_id=conversation_id,
@@ -1341,6 +1342,46 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 schloss=frueh_schloss,
                 call_reihenfolge=rundenaufrufe,
             )
+            # Aktive Tool-Suche im Loop (`find_tools`): neu gefundene erlaubte
+            # Werkzeuge nur hinten anhaengen, damit das Cache-Praefix stabil bleibt.
+            if any(getattr(c, "name", None) == "find_tools" for c in deferred_calls):
+                gefundene_namen: list[str] = []
+                for msg in provider_messages[vorher_msg_len:]:
+                    if not isinstance(msg, dict) or msg.get("role") != "tool":
+                        continue
+                    try:
+                        payload = json.loads(str(msg.get("content") or "{}"))
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(payload, dict) and isinstance(payload.get("tool_names"), list):
+                        for name in payload["tool_names"]:
+                            if isinstance(name, str) and name:
+                                gefundene_namen.append(name)
+                if gefundene_namen:
+                    from services.ai_action_service import provider_tool_definitions
+                    from services.ai_tool_registry import herkunft_schnitt, rollen_ausschluss
+                    from services.ai_tools.tool_discovery import append_discovered_tools
+
+                    erlaubte_im_lauf = (
+                        herkunft_schnitt(vorbereitung.angebotene_werkzeuge, herkunft)
+                        - rollen_ausschluss(rolle)
+                    )
+                    if rolle == "gehirn":
+                        from services.ai_tool_registry import GEHIRN_TOOLS
+
+                        erlaubte_im_lauf &= GEHIRN_TOOLS
+                    tools, neu_angehaengt = append_discovered_tools(
+                        tools,
+                        gefundene_namen,
+                        allowed_names=erlaubte_im_lauf,
+                        all_tool_defs=provider_tool_definitions(),
+                    )
+                    if neu_angehaengt:
+                        logger.info(
+                            "find_tools: %d Werkzeuge append-only ergaenzt: %s",
+                            len(neu_angehaengt),
+                            neu_angehaengt,
+                        )
             current_usage = StreamUsage()
 
         if abgeloest:

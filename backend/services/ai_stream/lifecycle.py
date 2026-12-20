@@ -1486,7 +1486,13 @@ async def _modellfaehigkeiten_und_kontextgrenze(
         _modell_fuer(vorbereitung.provider, rolle, zustand),
         **finde_kwargs,
     )
-    cache_marke = modell is not None and modell.cache_marke_noetig
+    cache_marke = (
+        (modell is not None and modell.cache_marke_noetig)
+        or (
+            modell is None
+            and vorbereitung.provider.provider_kind in ("anthropic", "azure_anthropic")
+        )
+    )
     # Ob dieses Modell Bilder lesen kann. Aus demselben Katalog und aus
     # demselben Grund wie die Cache-Marke — eine Eigenschaft des Modells, das
     # gleich antwortet. `None` (Katalog nicht erreichbar, Modell unbekannt)
