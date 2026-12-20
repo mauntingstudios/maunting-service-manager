@@ -822,7 +822,6 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
   const publicSettings = usePublicSettingsStore()
   const canUseMessenger = useHasPermission('messenger.use')
   const canUsePasses = useHasPermission('passes.use')
-  const canManagePasses = useHasPermission('passes.manage')
   const vaultUnlocked = useVaultStore((s) => s.isUnlocked)
 
   /*
@@ -910,7 +909,7 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
         if (ziel.startsWith('/notizen') && !publicSettings.notes_enabled) return
         if (ziel.startsWith('/dokumente') && !publicSettings.docs_enabled) return
         if (ziel.startsWith('/tresor') && !publicSettings.vault_enabled) return
-        if ((ziel.startsWith('/pass') || ziel.startsWith('/paesse')) && (!publicSettings.passes_enabled || isOffline || !(canUsePasses || canManagePasses))) return
+        if ((ziel.startsWith('/pass') || ziel.startsWith('/paesse')) && (!publicSettings.passes_enabled || isOffline || !canUsePasses)) return
         if (ziel.startsWith('/teams') && isOffline) return
 
         // Eine ausdrückliche Navigation bleibt eine Navigation, auch offline.
@@ -922,7 +921,7 @@ function NavigationEmpfaenger({ isOffline }: { isOffline: boolean }) {
     return () => {
       void unlisten.then((u) => u())
     }
-  }, [navigate, publicSettings, canUseMessenger, canUsePasses, canManagePasses, isOffline])
+  }, [navigate, publicSettings, canUseMessenger, canUsePasses, isOffline])
   return !isOffline && publicSettings.social_enabled && canUseMessenger && !location.pathname.startsWith('/chat')
     ? <MessengerHintergrund />
     : null
@@ -1103,7 +1102,6 @@ function Hauptseite({
   const hasPermissionDokumente = useHasPermission('docs.use')
   const hasPermissionMessenger = useHasPermission('messenger.use')
   const hasPermissionPassesUse = useHasPermission('passes.use')
-  const hasPermissionPassesManage = useHasPermission('passes.manage')
   const hasPermissionSkills = useHasPermission('ai.skills.use')
   const hasPermissionTeamsCreate = useHasPermission('teams.create')
   const effectivePermissions = useEffectivePermissions()
@@ -1114,7 +1112,7 @@ function Hauptseite({
   const darfNotizen = publicSettings.notes_enabled && (isOffline || hasPermissionNotizen)
   const darfDokumente = publicSettings.docs_enabled && (isOffline || hasPermissionDokumente)
   const darfTresor = publicSettings.vault_enabled
-  const darfPaesse = !isOffline && publicSettings.passes_enabled && (hasPermissionPassesUse || hasPermissionPassesManage)
+  const darfPaesse = !isOffline && publicSettings.passes_enabled && hasPermissionPassesUse
   const zeigePaesseReiter = darfPaesse && !publicSettings.shop_enabled
   const darfTeams = !isOffline && (hasPermissionSkills || hasPermissionTeamsCreate || hasTeamMembership || teamInvitationCount > 0)
   const darfMessenger = publicSettings.social_enabled && hasPermissionMessenger

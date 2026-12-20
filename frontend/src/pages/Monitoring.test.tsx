@@ -230,4 +230,23 @@ describe('Monitoring-Seite', () => {
       expect(screen.getByLabelText('Titel (SEO)')).toHaveValue('Kundenstatus')
     })
   })
+
+  it('wartet auf noch ladende Berechtigungen statt sofort zum Dashboard umzuleiten', async () => {
+    mockApi()
+    usePermissionsStore.setState({
+      me: null,
+      isLoading: true,
+      error: null,
+    })
+    renderMonitoring()
+
+    expect(screen.queryByText('Dashboard-Ziel')).toBeNull()
+
+    act(() => {
+      setPermissions({ is_owner: false, global_keys: ['monitoring.operator.manage'] })
+    })
+
+    expect(await screen.findByLabelText('Titel (SEO)')).toHaveValue('Betreiberstatus')
+    expect(screen.queryByText('Dashboard-Ziel')).toBeNull()
+  })
 })

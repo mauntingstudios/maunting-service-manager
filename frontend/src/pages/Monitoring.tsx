@@ -25,6 +25,7 @@ import { OperatorTargetsSection } from '@/features/monitoring/TargetsSection'
 import { QuotaSection } from '@/features/monitoring/QuotaSection'
 import { PANEL_HOME } from '@/lib/panelWege'
 import { still } from '@/lib/still'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
 type Area = 'customer' | 'operator'
@@ -38,6 +39,9 @@ type OperatorTab = 'status' | 'maintenance' | 'targets' | 'incidents' | 'alerts'
 export function Monitoring() {
   const { t } = useTranslation()
   const access = useMonitoringAccess()
+  const permLoading = usePermissionsStore((s) => s.isLoading)
+  const permError = usePermissionsStore((s) => s.error)
+  const refreshPermissions = usePermissionsStore((s) => s.refresh)
   const customerSwitch = usePublicSettingsStore((s) => s.monitoring_customer_enabled)
   const operatorSwitch = usePublicSettingsStore((s) => s.monitoring_operator_enabled)
 
@@ -61,6 +65,12 @@ export function Monitoring() {
   }, [])
 
   useEffect(() => {
+    if (access.effective === null && !permLoading && !permError) {
+      void refreshPermissions()
+    }
+  }, [access.effective, permLoading, permError, refreshPermissions])
+
+  useEffect(() => {
     void loadQuota()
   }, [loadQuota])
 
@@ -71,8 +81,12 @@ export function Monitoring() {
     operatorSwitch && (quotaResponse ? quotaResponse.monitoring_operator_enabled : true)
   const showCustomer = customerEnabled && access.customerAccess
   const showOperator = operatorEnabled && access.canOperator
+  const permissionsPending = access.effective === null && !permError
 
-  if (quotaLoading && !showCustomer && !showOperator && (access.showCustomer || access.showOperator)) {
+  if (
+    permissionsPending ||
+    (quotaLoading && !showCustomer && !showOperator && (access.showCustomer || access.showOperator))
+  ) {
     return (
       <div className="msm-page flex items-center justify-center py-16">
         <Spinner size="lg" className="text-primary" />

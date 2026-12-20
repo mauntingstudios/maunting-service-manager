@@ -89,8 +89,7 @@ export function Topbar({ onOpenWallet, presenceStatus: propPresenceStatus, effec
   const passBrandLabel = getPassBrandName(customBrand)
   const [blattOffen, setBlattOffen] = useState(false)
   const canUsePasses = useHasPermission('passes.use')
-  const canManagePasses = useHasPermission('passes.manage')
-  const showStandalonePassLink = isOnline && !shopEnabled && passesEnabled && (canUsePasses || canManagePasses)
+  const showStandalonePassLink = isOnline && !shopEnabled && passesEnabled && canUsePasses
   const canManageNewsPerm = useHasPermission('panel.news.manage')
   const canWriteSettingsPerm = useHasPermission('panel.settings.write')
   const canWriteShopPerm = useHasPermission('shop.write')

@@ -46,7 +46,6 @@ export function useSichtbareModule(): Set<PanelId> {
   const notizen = useHasPermission('notes.use')
   const dokumente = useHasPermission('docs.use')
   const paesse = useHasPermission('passes.use')
-  const paesseManage = useHasPermission('passes.manage')
   const teams = useHasPermission('teams.read')
 
   const sichtbar = new Set<PanelId>()
@@ -59,7 +58,7 @@ export function useSichtbareModule(): Set<PanelId> {
       if (e.id === 'notizen' && !(einstellungen.notes_enabled && notizen)) continue
       if (e.id === 'dokumente' && !(einstellungen.docs_enabled && dokumente)) continue
       if (e.id === 'tresor' && !einstellungen.vault_enabled) continue
-      if (e.id === 'paesse' && !(einstellungen.passes_enabled && (paesse || paesseManage))) continue
+      if (e.id === 'paesse' && !(einstellungen.passes_enabled && paesse)) continue
       if (e.id === 'teams' && !teams) continue
     }
     sichtbar.add(e.id)

@@ -607,14 +607,14 @@ export function RoleMonitoringTabContent({
   onChangeMonitoringQuota: (next: RoleMonitoringQuota) => void
 }) {
   const { t } = useTranslation()
-  const parseOptInt = (raw: string): number | null => {
+  const parseOptInt = (raw: string, max = 10000): number | null => {
     const trimmed = raw.trim()
     if (!trimmed) return null
     const parsed = Number(trimmed)
-    return Number.isFinite(parsed) ? Math.max(0, Math.min(10000, Math.floor(parsed))) : null
+    return Number.isFinite(parsed) ? Math.max(0, Math.min(max, Math.floor(parsed))) : null
   }
   const parseReq = (raw: string, fallback: number, max: number): number => {
-    const parsed = parseOptInt(raw)
+    const parsed = parseOptInt(raw, max)
     return parsed == null ? fallback : Math.min(max, Math.max(1, parsed))
   }
 

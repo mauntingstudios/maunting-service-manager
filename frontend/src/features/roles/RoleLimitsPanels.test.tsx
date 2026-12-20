@@ -1,8 +1,8 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 
-import { RoleLimitsTabContent } from './RoleLimitsPanels'
+import { RoleLimitsTabContent, RoleMonitoringTabContent } from './RoleLimitsPanels'
 
 describe('RoleLimitsPanels Frontend-Grenzen', () => {
   beforeAll(async () => {
@@ -71,5 +71,29 @@ describe('RoleLimitsPanels Frontend-Grenzen', () => {
       expect(feld).toHaveAttribute('min', min)
       expect(feld).toHaveAttribute('max', max)
     }
+  })
+
+  it('schneidet das Monitoring-Mindestintervall nicht bei 10000 s ab sondern erlaubt bis 86400 s', () => {
+    const onChange = vi.fn()
+    render(
+      <RoleMonitoringTabContent
+        disabled={false}
+        monitoringQuota={{
+          monitoring_min_interval_seconds: 300,
+          monitoring_max_servers: 5,
+          monitoring_max_endpoints: 5,
+          monitoring_custom_domain_enabled: false,
+          monitoring_uptime_history_days: 7,
+          monitoring_discord_alerts_enabled: false,
+        }}
+        onChangeMonitoringQuota={onChange}
+      />,
+    )
+
+    const input = screen.getByLabelText(i18n.t('roles.monitoringQuota.minInterval'))
+    fireEvent.change(input, { target: { value: '86400' } })
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ monitoring_min_interval_seconds: 86400 }),
+    )
   })
 })

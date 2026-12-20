@@ -23,8 +23,7 @@ export function PassDashboardCard() {
   const defaultPassName = usePublicSettingsStore((s) => s.default_pass_name)
   const isOwner = useAuthStore((s) => Boolean(s.user?.is_owner))
   const canUsePasses = useHasPermission('passes.use')
-  const canManagePasses = useHasPermission('passes.manage')
-  const allowed = isOnline && passesEnabled && (isOwner || canUsePasses || canManagePasses)
+  const allowed = isOnline && passesEnabled && (isOwner || canUsePasses)
 
   const summary = usePassSummaryStore()
   const [loaded, setLoaded] = useState(false)

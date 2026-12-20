@@ -42,7 +42,6 @@ export function DashboardReiter({ dashboardPath = '/' }: { dashboardPath?: strin
   const isOwner = useIsOwner()
   const canReadHoster = useHasPermission('panel.hoster.read') || isOwner
   const canUsePasses = useHasPermission('passes.use')
-  const canManagePasses = useHasPermission('passes.manage')
   const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
   const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
   const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
@@ -97,7 +96,7 @@ export function DashboardReiter({ dashboardPath = '/' }: { dashboardPath?: strin
       }
     }
 
-    if (!shopEnabled && passesEnabled && (isOwner || canUsePasses || canManagePasses)) {
+    if (!shopEnabled && passesEnabled && (isOwner || canUsePasses)) {
       list.push({
         to: '/pass',
         label: getPassBrandName(customName),
@@ -107,7 +106,7 @@ export function DashboardReiter({ dashboardPath = '/' }: { dashboardPath?: strin
     }
 
     return list
-  }, [erlaubt, items, canReadHoster, shopEnabled, passesEnabled, isOwner, canUsePasses, canManagePasses, customName, t])
+  }, [erlaubt, items, canReadHoster, shopEnabled, passesEnabled, isOwner, canUsePasses, customName, t])
 
   const activePinnedIds = pinnedTabs ?? DEFAULT_DASHBOARD_TABS
   const pinnedSet = useMemo(() => new Set(activePinnedIds), [activePinnedIds])
