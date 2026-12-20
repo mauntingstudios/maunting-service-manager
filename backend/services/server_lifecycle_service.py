@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import HTTPException
+from sqlalchemy.exc import InvalidRequestError, OperationalError, PendingRollbackError
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
@@ -1239,6 +1240,7 @@ def _run_start(
     _append_console_log(server.id, "[MSM] Server-Start gestartet. Bei großen Wine/Proton-Images (z.B. SCUM) oder erstem Start kann der Image-Pull + Steam-Validierung 5-15 Minuten dauern. Die Konsole zeigt Pull-Fortschritt sobald der Container läuft.\n")
     _append_console_log(server.id, "[MSM] Server-Restart: gleiche Wartezeit wie Start möglich (Image-Pull/Steam-Update).\n")
     _append_console_log(server.id, "[MSM] Starte den eigentlichen Game-Container (kann bei großen Images wie Wine/Proton oder erstem Start lange dauern wegen Pull/Setup)...\n")
+    server_id = server.id
     try:
         result = plugin.start(server)
     except Exception:
@@ -1247,19 +1249,19 @@ def _run_start(
             iptables_revoke_server(server.name, server.public_bind_ip or "", ports_list)
         raise
     if operation_epoch is not None and not _operation_is_current(
-        server.id,
+        server_id,
         operation_epoch,
     ):
         docker_service.remove(
-            container_name_for(server.id),
+            container_name_for(server_id),
             force=True,
             node=server.node,
         )
         raise LifecycleOperationCancelled(
-            f"Lifecycle start for server {server.id} was cancelled"
+            f"Lifecycle start for server {server_id} was cancelled"
         )
     if "error" in result:
-        close_ports(ports_list, node=server.node, name=server.name, db=db, server_id=server.id, reason="Start-Fehler Cleanup")
+        close_ports(ports_list, node=server.node, name=server.name, db=db, server_id=server_id, reason="Start-Fehler Cleanup")
         if server.node is None or server.node.is_local:
             iptables_revoke_server(server.name, server.public_bind_ip or "", ports_list)
         # Auth-Setup-Recovery: wenn der Container-Output auf einen interaktiven
@@ -1269,14 +1271,62 @@ def _run_start(
         if _try_start_auth_setup_recovery(db, server, plugin, result.get("error", "")):
             return  # Recovery-Thread laeuft im Hintergrund
         raise HTTPException(status_code=500, detail=result["error"])
-    server.status = "running"
-    server.status_message = None
-    server.last_started_at = _utcnow()
-    _sync_frontend_online_state(db, server, True)
-    db.commit()
-    from services.change_timeline_service import log_change_event
-    log_change_event(db, server.id, "start", "Server gestartet.")
+    server = _persist_server_running_after_start(db, server, started_at=_utcnow())
+    try:
+        from services.change_timeline_service import log_change_event
+        log_change_event(db, server_id, "start", "Server gestartet.")
+    except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.warning("Start-Timeline-Eintrag fuer Server %s uebersprungen: %s", server_id, exc)
     _datenbank_einrichtung_nachziehen(server)
+
+
+def _persist_server_running_after_start(
+    db: Session,
+    server: Server,
+    *,
+    started_at: datetime,
+) -> Server:
+    """Persistiert ``status='running'`` nach erfolgreichem Container-Start robust.
+
+    Bei langen Starts (z. B. 60-120s ``startupCheckSeconds`` oder Image-Pull)
+    kann die zuvor offene SQLAlchemy-Transaktion abbrechen oder auf Rollback
+    stehen. Ein einmaliger ``rollback()`` + Neuladen verhindert, dass ein
+    bereits laufender Container fälschlich als ``failed`` gespeichert wird.
+    """
+    server_id = server.id
+    current: Server | None = server
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            if attempt > 0:
+                current = db.query(Server).filter(Server.id == server_id).first()
+                if current is None:
+                    raise HTTPException(status_code=404, detail="Server nicht gefunden")
+            current.status = "running"
+            current.status_message = None
+            current.last_started_at = started_at
+            _sync_frontend_online_state(db, current, True)
+            db.commit()
+            return current
+        except (InvalidRequestError, OperationalError, PendingRollbackError) as exc:
+            last_exc = exc
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            if attempt == 0:
+                logger.warning(
+                    "DB-Transaktion nach erfolgreichem Start von Server %s war ungueltig (%s); rolle zurueck und speichere Status erneut.",
+                    server_id,
+                    type(exc).__name__,
+                )
+                continue
+            raise
+    raise last_exc  # pragma: no cover
 
 
 def _sync_frontend_online_state(db: Session, server: Server, online: bool) -> None:
