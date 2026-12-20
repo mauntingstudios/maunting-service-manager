@@ -473,10 +473,12 @@ describe('TresorDateiBereich', () => {
     expect(screen.getByText(i18n.t('mss.vault.dateien.uploadStand', { count: 1 }))).toBeInTheDocument()
   })
 
-  it('öffnet eine Textdatei gleich im Editor, mit ihrem Ort', async () => {
+  it('öffnet eine Textdatei in der Leseansicht und wechselt mit Ort in den Editor', async () => {
     render(<TresorDateiBereich />)
     fireEvent.click(eintrag('notiz.txt'))
     expect(await screen.findByTestId('tresor-texteditor')).toBeInTheDocument()
+    expect(await screen.findByTestId('tresor-leseansicht')).toHaveTextContent('Zeile eins')
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dateien.textBearbeiten') }))
     expect(await screen.findByLabelText('inhalt')).toHaveValue('Zeile eins')
     expect(screen.getByText(`${i18n.t('mss.vault.dateien.stamm')} / notiz.txt`)).toBeInTheDocument()
   })

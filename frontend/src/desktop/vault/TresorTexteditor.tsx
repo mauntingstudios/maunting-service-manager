@@ -142,7 +142,7 @@ export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig, i
               variant="ghost"
               size="sm"
               className={KOPFKNOPF}
-              aria-label={lesen ? t('mss.vault.dateien.textBearbeiten') : t(ansicht === 'markdown' ? 'mss.vault.dateien.dokumentLesen' : 'mss.vault.dateien.alsTabelle')}
+              aria-label={lesen ? t('mss.vault.dateien.textBearbeiten') : t(ansicht === 'tabelle' ? 'mss.vault.dateien.alsTabelle' : 'mss.vault.dateien.dokumentLesen')}
               onClick={() => {
                 if (lesen) setEditorGeoeffnet(true)
                 setLesen((l) => !l)
