@@ -73,7 +73,7 @@ def test_the_rules_with_an_observed_cause_are_still_there() -> None:
     # Die KI lehnte wegen Platzmangel ab, obwohl die Node leer lief.
     assert "Gestoppte Server" in prompt and "belegen keinen" in prompt
     # "richte ein" endete beim Vorschlag, der Server lief nie.
-    assert '"richte ein" heisst' in prompt and "anlegen" in prompt
+    assert "propose_server_create" in prompt and "read_server_logs" in prompt
     # Ein Name passte in keine der genannten Kategorien und blieb ungemerkt.
     # Seit Stufe 2 des Gedaechtnisses entscheidet das der Hintergrund nach
     # dem Gespraech, nicht ein Stichwort des Benutzers.
