@@ -53,6 +53,13 @@ def ensure_no_global_escalation(
         )
 
 
+def ensure_no_user_escalation(db: Session, actor: User, target_user: User) -> None:
+    """Prueft, dass der Akteur alle effektiven globalen Rechte des Ziels (inkl. Pass-Rollen) selbst besitzt."""
+    ensure_no_global_escalation(
+        db, actor, role_service.effective_global_permission_keys(db, target_user)
+    )
+
+
 def ensure_no_server_escalation(
     db: Session,
     actor: User,
@@ -140,8 +147,7 @@ def check_role_assignment(
     # Auch das Entfernen der aktuellen Rolle ist eine Eskalations-Aktion: ein
     # Non-Owner darf einem User keine Rolle wegnehmen, deren Keys er selbst
     # nicht besitzt (sonst koennte er einen Admin-Account "entwaffnen").
-    current_keys = role_service.effective_user_role_permission_keys(db, user)
-    ensure_no_global_escalation(db, actor, current_keys)
+    ensure_no_user_escalation(db, actor, user)
 
     desired_role_ids = sorted(set(requested_role_ids))
     desired_keys: set[str] = set()

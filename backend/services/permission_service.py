@@ -30,7 +30,7 @@ from models import (
     User,
     UserRole,
 )
-from services.role_service import effective_user_role_permission_keys
+from services.role_service import effective_global_permission_keys
 
 
 _ROLLENRECHTE = "msm.rollenrechte"
@@ -54,7 +54,7 @@ def rollenrechte(db: Session, user: User) -> frozenset[str]:
     eintrag = ablage.get(schluessel)
     if eintrag is not None and jetzt - eintrag[0] < _ROLLENRECHTE_FRIST:
         return eintrag[1]
-    rechte = frozenset(effective_user_role_permission_keys(db, user, include_pass=True))
+    rechte = frozenset(effective_global_permission_keys(db, user))
     ablage[schluessel] = (jetzt, rechte)
     return rechte
 

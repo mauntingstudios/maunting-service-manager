@@ -62,11 +62,7 @@ def _rollen_fuer_akteur(db: Session, akteur: User) -> list[dict]:
     akteur_keys = (
         set()
         if akteur.is_owner
-        else set(
-            role_service.effective_user_role_permission_keys(
-                db, akteur, include_pass=True
-            )
-        )
+        else set(role_service.effective_global_permission_keys(db, akteur))
     )
 
     eintraege: list[dict] = []

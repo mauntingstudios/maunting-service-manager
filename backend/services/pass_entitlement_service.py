@@ -355,6 +355,75 @@ def get_default_free_plan(db: Session) -> PassPlan:
     return plans[0]
 
 
+def _is_subscription_effective(
+    sub: UserPassSubscription, jetzt: datetime
+) -> bool:
+    end = _utc(sub.current_period_end)
+    if end is not None:
+        # `past_due` heisst: die Abbuchung ist fehlgeschlagen. Der Pass laeuft
+        # noch sieben Tage weiter, danach sperrt auch diese Stufe.
+        grenze = end + PAST_DUE_GRACE if sub.status == "past_due" else end
+        if grenze <= jetzt:
+            return False
+    return sub.plan is not None and bool(sub.plan.active)
+
+
+def _select_active_subscriptions_by_user(
+    subs: list[UserPassSubscription],
+    jetzt: datetime,
+) -> dict[int, UserPassSubscription]:
+    """Waehlt je Nutzer ausschliesslich die neueste offene Zeile und prueft ihre Wirksamkeit.
+
+    Ist die neueste Zeile abgelaufen oder ihre Stufe deaktiviert, wird niemals
+    auf eine aeltere Zeile zurueckgefallen.
+    """
+    seen_users: set[int] = set()
+    active_by_user: dict[int, UserPassSubscription] = {}
+    for sub in subs:
+        if sub.user_id in seen_users:
+            continue
+        seen_users.add(sub.user_id)
+        if _is_subscription_effective(sub, jetzt):
+            active_by_user[sub.user_id] = sub
+    return active_by_user
+
+
+def _active_subscriptions_for_user_ids(
+    db: Session,
+    user_ids: list[int],
+    *,
+    now: datetime | None = None,
+) -> dict[int, UserPassSubscription]:
+    if not user_ids:
+        return {}
+    jetzt = now or _now()
+    subs = (
+        db.query(UserPassSubscription)
+        .options(selectinload(UserPassSubscription.plan))
+        .filter(
+            UserPassSubscription.user_id.in_(sorted(set(user_ids))),
+            UserPassSubscription.status.in_(("active", "past_due")),
+        )
+        .order_by(UserPassSubscription.id.desc())
+        .all()
+    )
+    return _select_active_subscriptions_by_user(subs, jetzt)
+
+
+def _resolve_default_free_plan(db: Session) -> PassPlan | None:
+    return (
+        db.query(PassPlan)
+        .filter(PassPlan.is_default_free.is_(True), PassPlan.active.is_(True))
+        .order_by(PassPlan.id.asc())
+        .first()
+    ) or (
+        db.query(PassPlan)
+        .filter(PassPlan.is_default_free.is_(True))
+        .order_by(PassPlan.id.asc())
+        .first()
+    )
+
+
 def get_active_subscription(
     db: Session,
     user_id: int,
@@ -362,28 +431,39 @@ def get_active_subscription(
     now: datetime | None = None,
 ) -> UserPassSubscription | None:
     """Liefert die aktuell wirksame Pass-Mitgliedschaft eines Nutzers oder `None`."""
-    jetzt = now or _now()
-    sub = (
-        db.query(UserPassSubscription)
-        .filter(
-            UserPassSubscription.user_id == user_id,
-            UserPassSubscription.status.in_(("active", "past_due")),
-        )
-        .order_by(UserPassSubscription.id.desc())
-        .first()
-    )
-    if sub is None:
-        return None
-    end = _utc(sub.current_period_end)
-    if end is not None:
-        # `past_due` heisst: die Abbuchung ist fehlgeschlagen. Der Pass laeuft
-        # noch sieben Tage weiter, danach sperrt auch diese Stufe.
-        grenze = end + PAST_DUE_GRACE if sub.status == "past_due" else end
-        if grenze <= jetzt:
-            return None
-    if sub.plan is None or not sub.plan.active:
-        return None
-    return sub
+    return _active_subscriptions_for_user_ids(db, [user_id], now=now).get(user_id)
+
+
+def _effective_plans_for_users(
+    db: Session,
+    users: list[User] | None,
+    *,
+    ignore_owner_bypass: bool = False,
+) -> dict[int, PassPlan]:
+    """Einziger zentraler Pass-Stufen-Resolver fuer Rechte, Kontingente und Anzeige."""
+    if not users or not is_passes_enabled(db):
+        return {}
+    kandidaten = [
+        u
+        for u in users
+        if u is not None and (ignore_owner_bypass or not getattr(u, "is_owner", False))
+    ]
+    if not kandidaten:
+        return {}
+    if db.query(PassPlan.id).first() is None:
+        return {}
+    ids = [u.id for u in kandidaten]
+    active_subs = _active_subscriptions_for_user_ids(db, ids)
+    plan_by_user: dict[int, PassPlan] = {
+        uid: sub.plan
+        for uid, sub in active_subs.items()
+        if sub.plan is not None and sub.plan.active
+    }
+    free_plan = _resolve_default_free_plan(db)
+    if free_plan is not None:
+        for uid in ids:
+            plan_by_user.setdefault(uid, free_plan)
+    return plan_by_user
 
 
 def _effective_plan_ids_for_users(
@@ -391,47 +471,10 @@ def _effective_plan_ids_for_users(
     users: list[User] | None,
 ) -> dict[int, int]:
     """Wirksame Stufen-ID je Benutzer (aktives Abo, sonst Default-Free-Stufe)."""
-    if not users or not is_passes_enabled(db):
-        return {}
-    kandidaten = [u for u in users if u is not None and not getattr(u, "is_owner", False)]
-    if not kandidaten:
-        return {}
-    ids = [u.id for u in kandidaten]
-    jetzt = _now()
-    subs = (
-        db.query(UserPassSubscription)
-        .options(selectinload(UserPassSubscription.plan))
-        .filter(
-            UserPassSubscription.user_id.in_(ids),
-            UserPassSubscription.status.in_(("active", "past_due")),
-        )
-        .order_by(UserPassSubscription.id.desc())
-        .all()
-    )
-    plan_by_user: dict[int, int] = {}
-    for sub in subs:
-        if sub.user_id in plan_by_user:
-            continue
-        plan = sub.plan
-        if plan is None or not plan.active:
-            continue
-        ende = _utc(sub.current_period_end)
-        if ende is not None:
-            grenze = ende + PAST_DUE_GRACE if sub.status == "past_due" else ende
-            if grenze <= jetzt:
-                continue
-        plan_by_user[sub.user_id] = int(sub.plan_id)
-    free_plan = (
-        db.query(PassPlan.id)
-        .filter(PassPlan.is_default_free.is_(True), PassPlan.active.is_(True))
-        .order_by(PassPlan.id.asc())
-        .first()
-    )
-    if free_plan is not None:
-        free_id = int(free_plan[0])
-        for uid in ids:
-            plan_by_user.setdefault(uid, free_id)
-    return plan_by_user
+    return {
+        uid: int(plan.id)
+        for uid, plan in _effective_plans_for_users(db, users).items()
+    }
 
 
 def _pass_role_ids_by_plan(db: Session, plan_ids: list[int]) -> dict[int, set[int]]:
@@ -507,26 +550,9 @@ def get_effective_pass_plan(
     """Liefert die maßgebliche Pass-Stufe oder `None` (Pass aus, Owner-Bypass oder noch keine Stufen konfiguriert)."""
     if user is None:
         return None
-    if not is_passes_enabled(db):
-        return None
-    if not ignore_owner_bypass and getattr(user, "is_owner", False):
-        return None
-    if db.query(PassPlan.id).first() is None:
-        return None
-    sub = get_active_subscription(db, user.id)
-    if sub is not None and sub.plan is not None and sub.plan.active:
-        return sub.plan
-    return (
-        db.query(PassPlan)
-        .filter(PassPlan.is_default_free.is_(True), PassPlan.active.is_(True))
-        .order_by(PassPlan.id.asc())
-        .first()
-    ) or (
-        db.query(PassPlan)
-        .filter(PassPlan.is_default_free.is_(True))
-        .order_by(PassPlan.id.asc())
-        .first()
-    )
+    return _effective_plans_for_users(
+        db, [user], ignore_owner_bypass=ignore_owner_bypass
+    ).get(user.id)
 
 
 def resolve_backup_policy_for_user(

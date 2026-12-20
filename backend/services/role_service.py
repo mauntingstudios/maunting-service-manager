@@ -89,6 +89,14 @@ def effective_user_role_permission_keys(
     return _permission_keys_for_role_ids(db, sorted(role_ids))
 
 
+def effective_global_permission_keys(db: Session, user: User) -> list[str]:
+    """Alle wirksamen globalen Rechte eines Users inkl. gebundener Pass-Rollen.
+
+    Einzige Quelle fuer Berechtigungs- und Eskalationspruefungen.
+    """
+    return effective_user_role_permission_keys(db, user, include_pass=True)
+
+
 def set_user_roles(
     db: Session,
     user: User,
@@ -311,6 +319,7 @@ __all__ = [
     "delete_role",
     "effective_user_role_ids",
     "effective_user_role_permission_keys",
+    "effective_global_permission_keys",
     "ensure_system_roles",
     "get_role",
     "get_role_by_name",

@@ -1477,6 +1477,7 @@ def create_plan_admin(
     if fields.get("is_default_free"):
         fields["monthly_price_cents"] = 0
         fields["yearly_price_cents"] = None
+        fields["active"] = True
         db.query(PassPlan).filter(PassPlan.is_default_free.is_(True)).update(
             {"is_default_free": False}, synchronize_session=False
         )
@@ -1707,6 +1708,24 @@ def search_users_admin(db: Session, *, query: str = "", limit: int = 20) -> list
     return out
 
 
+def _ensure_admin_pass_target_allowed(
+    db: Session,
+    actor: User,
+    target: User,
+    *,
+    owner_msg: str,
+    self_msg: str,
+) -> None:
+    if target.is_owner:
+        raise PassForbiddenError(owner_msg)
+    if target.id == actor.id:
+        raise PassForbiddenError(self_msg)
+    try:
+        rechtevergabe_service.ensure_no_user_escalation(db, actor, target)
+    except rechtevergabe_service.RechteFehler as exc:
+        raise PassForbiddenError(exc.detail) from exc
+
+
 def assign_plan_admin(
     db: Session,
     actor: User,
@@ -1731,17 +1750,13 @@ def assign_plan_admin(
         raise PassValidationError(
             "Um auf Free zurückzustufen, nutze bitte „Zuweisung entziehen“."
         )
-    if target.is_owner:
-        raise PassForbiddenError("Dem Owner-Konto kann keine Pass-Stufe zugewiesen werden.")
-    if target.id == actor.id:
-        raise PassForbiddenError("Du kannst dir keine eigene Pass-Stufe zuweisen.")
-    aktuelle_keys = role_service.effective_user_role_permission_keys(
-        db, target, include_pass=True
+    _ensure_admin_pass_target_allowed(
+        db,
+        actor,
+        target,
+        owner_msg="Dem Owner-Konto kann keine Pass-Stufe zugewiesen werden.",
+        self_msg="Du kannst dir keine eigene Pass-Stufe zuweisen.",
     )
-    try:
-        rechtevergabe_service.ensure_no_global_escalation(db, actor, aktuelle_keys)
-    except rechtevergabe_service.RechteFehler as exc:
-        raise PassForbiddenError(exc.detail) from exc
     _ensure_plan_roles_allowed(
         db, actor, [int(binding.role_id) for binding in (plan.role_bindings or [])]
     )
@@ -1834,6 +1849,14 @@ def revoke_plan_admin(
     )
     if target is None:
         raise PassNotFoundError("Benutzer nicht gefunden.")
+
+    _ensure_admin_pass_target_allowed(
+        db,
+        actor,
+        target,
+        owner_msg="Dem Owner-Konto kann keine Pass-Stufe entzogen werden.",
+        self_msg="Du kannst dir deine eigene Pass-Stufe nicht über die Verwaltung entziehen.",
+    )
 
     active_subs = (
         db.query(UserPassSubscription)

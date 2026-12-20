@@ -28,7 +28,7 @@ from services.email_verification_service import EmailVerificationService
 from services.permission_service import list_user_server_permission_keys
 from services.permission_catalog import SYSTEM_ROLE_USER
 from services.role_service import (
-    effective_user_role_permission_keys,
+    effective_global_permission_keys,
     get_role_by_name,
     set_user_roles,
 )
@@ -175,7 +175,7 @@ def update_user(
     _ensure_no_global_escalation(
         db,
         actor,
-        effective_user_role_permission_keys(db, user),
+        effective_global_permission_keys(db, user),
     )
 
     if req.email is not None:
@@ -235,7 +235,7 @@ def delete_user(
     _ensure_no_global_escalation(
         db,
         actor,
-        effective_user_role_permission_keys(db, user),
+        effective_global_permission_keys(db, user),
     )
 
     # Vor jedem Schreibzugriff: die drei RESTRICT-Fremdschluessel, die auf
