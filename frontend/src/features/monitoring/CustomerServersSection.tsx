@@ -256,7 +256,7 @@ function ServerMaintenanceCard({
                   <p className="text-on-surface-variant">{window.public_reason}</p>
                 )}
               </div>
-              {canManageMaintenance && (
+              {canManageMaintenance && window.can_end !== false && (
                 <Button
                   type="button"
                   size="sm"

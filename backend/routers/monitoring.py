@@ -67,6 +67,15 @@ router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 _operator_guard = require_global("monitoring.operator.manage")
 
 
+def _panel_maintenance_access_guard(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> User:
+    if not maintenance_service.has_panel_maintenance_access(db, user):
+        raise HTTPException(status_code=403, detail="Keine Berechtigung")
+    return user
+
+
 def _require_customer_scope(db: Session) -> None:
     if not monitoring_customer_enabled(db=db):
         raise HTTPException(status_code=404, detail="Kunden-Monitoring ist deaktiviert.")
@@ -432,11 +441,16 @@ def list_server_maintenance(
     require_server_permission(user, server_id, db, "server.maintenance.manage")
     _require_customer_scope(db)
     server = _server_or_404(db, server_id)
-    windows = maintenance_service.list_windows(db, server_id=server.id)
+    windows = maintenance_service.list_windows(db, server_id=server.id, user_id=user.id)
     return {
         "server_id": server.id,
         "in_maintenance": maintenance_service.is_server_in_maintenance(db, server.id),
-        "windows": [maintenance_service.serialize_window_for_response(w) for w in windows],
+        "windows": [
+            maintenance_service.serialize_window_for_response(
+                w, can_end=(w.user_id == user.id)
+            )
+            for w in windows
+        ],
     }
 
 
@@ -784,7 +798,7 @@ def schedule_panel_maintenance(
 def end_panel_maintenance(
     req: ServerMaintenanceEndRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(_operator_guard),
+    user: User = Depends(_panel_maintenance_access_guard),
 ) -> dict:
     target = maintenance_service.find_open_window(db, scope="panel", user_id=None)
     if target is None:

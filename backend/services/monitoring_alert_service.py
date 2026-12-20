@@ -238,47 +238,13 @@ def _window_matches_target(
     target: MonitoringTarget,
     at: datetime,
 ) -> bool:
-    if window.status not in ("scheduled", "active"):
-        return False
-    if _ensure_utc(window.starts_at) > at:
-        return False
-    if window.ends_at is not None and _ensure_utc(window.ends_at) <= at:
-        return False
-    if (
-        window.user_id is not None
-        and target.scope == "customer"
-        and window.user_id != target.user_id
-    ):
-        return False
-    if window.scope == "panel":
-        return True
-    if window.scope == "server":
-        return target.server_id is not None and target.server_id == window.server_id
-    if window.scope == "node":
-        if target.node_id is not None and target.node_id == window.node_id:
-            return True
-        if target.server_id is not None:
-            server = db.get(Server, target.server_id)
-            return (
-                server is not None
-                and server.node_id is not None
-                and server.node_id == window.node_id
-            )
-        return False
-    if window.scope == "component":
-        if target.probe_type != "module_check":
-            return False
-        component = (window.component_key or "").strip().lower()
-        if not component:
-            return False
-        mapped = component_key_for_target_key(target.target_key)
-        if mapped is not None:
-            return component == mapped
-        return component in {
-            (target.target_host or "").strip().lower(),
-            (target.name or "").strip().lower(),
-        }
-    return False
+    from services import monitoring_maintenance_service
+
+    return monitoring_maintenance_service.window_active_at(
+        window, at
+    ) and monitoring_maintenance_service.window_matches_target(
+        window, target=target, db=db
+    )
 
 
 def active_maintenance(

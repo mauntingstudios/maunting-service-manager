@@ -501,7 +501,17 @@ def propose_operator_maintenance_payload(
         existing = None
         if window_id is not None:
             existing = db.get(MonitoringMaintenanceWindow, window_id)
-            if existing is None or existing.scope != scope or existing.user_id is not None:
+            if (
+                existing is None
+                or existing.user_id is not None
+                or not _window_matches_operator_target(
+                    existing,
+                    scope=scope,
+                    server_id=server_id,
+                    node_id=node_id,
+                    component_key=component_key,
+                )
+            ):
                 raise AiActionValidationError("Geplantes Wartungsfenster nicht gefunden")
             if existing.status != "scheduled":
                 raise AiActionValidationError("Nur geplante Wartungsfenster koennen abgebrochen werden")
@@ -534,7 +544,13 @@ def propose_operator_maintenance_payload(
         existing = None
         if window_id is not None:
             existing = db.get(MonitoringMaintenanceWindow, window_id)
-            if existing is None or existing.scope != scope:
+            if existing is None or not _window_matches_operator_target(
+                existing,
+                scope=scope,
+                server_id=server_id,
+                node_id=node_id,
+                component_key=component_key,
+            ):
                 raise AiActionValidationError("Wartungsfenster nicht gefunden")
             target_label = existing.title
         else:
@@ -559,6 +575,27 @@ def propose_operator_maintenance_payload(
             }
         )
     return payload, preview
+
+
+def _window_matches_operator_target(
+    existing: MonitoringMaintenanceWindow,
+    *,
+    scope: str,
+    server_id: int | None,
+    node_id: int | None,
+    component_key: str | None,
+) -> bool:
+    if existing.scope != scope:
+        return False
+    if scope == "server":
+        return server_id is None or existing.server_id == int(server_id)
+    if scope == "node":
+        return node_id is None or existing.node_id == int(node_id)
+    if scope == "component":
+        if component_key is None:
+            return True
+        return (existing.component_key or "").strip().lower() == str(component_key).strip().lower()
+    return True
 
 
 def _maintenance_error(exc: HTTPException) -> AiActionStateError:
@@ -832,7 +869,16 @@ def ausfuehren_operator_maintenance(db: Session, rahmen: _AusfuehrungsRahmen) ->
                 window_id = existing.id
             else:
                 existing = db.get(MonitoringMaintenanceWindow, int(window_id))
-                if existing is None or existing.scope != scope:
+                server_id = payload.get("server_id")
+                node_id = payload.get("node_id")
+                component_key = payload.get("component_key")
+                if existing is None or not _window_matches_operator_target(
+                    existing,
+                    scope=scope,
+                    server_id=int(server_id) if server_id is not None else None,
+                    node_id=int(node_id) if node_id is not None else None,
+                    component_key=str(component_key) if component_key is not None else None,
+                ):
                     raise AiActionStateError("AI_ACTION_TARGET_MISSING")
                 if not has_op and existing.scope != "panel":
                     raise AiActionStateError("AI_ACTION_ACCESS_REVOKED")

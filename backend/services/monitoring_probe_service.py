@@ -250,34 +250,16 @@ def active_maintenance_window(
     component_key: str | None = None,
 ) -> MonitoringMaintenanceWindow | None:
     """Aktives Wartungsfenster fuer Server, Node, Komponente oder das Panel."""
-    point = _utc(at)
-    query = db.query(MonitoringMaintenanceWindow).filter(
-        MonitoringMaintenanceWindow.status.notin_(
-            list(_TERMINAL_MAINTENANCE_STATUSES)
-        ),
-        MonitoringMaintenanceWindow.starts_at <= point,
-        or_(
-            MonitoringMaintenanceWindow.ends_at.is_(None),
-            MonitoringMaintenanceWindow.ends_at > point,
-        ),
+    from services import monitoring_maintenance_service
+
+    windows = monitoring_maintenance_service.matching_windows_for_target(
+        db,
+        server_id=server_id,
+        node_id=node_id,
+        component_key=component_key,
+        at=_utc(at),
     )
-    scope_filters = [MonitoringMaintenanceWindow.scope == "panel"]
-    if server_id is not None:
-        scope_filters.append(
-            (MonitoringMaintenanceWindow.scope == "server")
-            & (MonitoringMaintenanceWindow.server_id == server_id)
-        )
-    if node_id is not None:
-        scope_filters.append(
-            (MonitoringMaintenanceWindow.scope == "node")
-            & (MonitoringMaintenanceWindow.node_id == node_id)
-        )
-    if component_key:
-        scope_filters.append(
-            (MonitoringMaintenanceWindow.scope == "component")
-            & (MonitoringMaintenanceWindow.component_key == component_key)
-        )
-    return query.filter(or_(*scope_filters)).order_by(MonitoringMaintenanceWindow.id.asc()).first()
+    return windows[0] if windows else None
 
 
 def _component_key_for_target(target: MonitoringTarget) -> str | None:

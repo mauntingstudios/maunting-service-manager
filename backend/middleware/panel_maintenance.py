@@ -100,7 +100,7 @@ def _operator_access(scope: Scope) -> str:
     from cookies import lies_zugangstoken
     from database import SessionLocal
     from dependencies import _user_from_token
-    from services.permission_service import has_global_permission
+    from services import monitoring_maintenance_service
 
     token = _ws_subprotocol_token(scope) if scope.get("type") == "websocket" else None
     if not token:
@@ -116,9 +116,8 @@ def _operator_access(scope: Scope) -> str:
     db = SessionLocal()
     try:
         user = _user_from_token(token, db)
-        for key in ("monitoring.operator.manage", "panel.maintenance.access"):
-            if has_global_permission(db, user, key):
-                return _ACCESS_AUTHORIZED
+        if monitoring_maintenance_service.has_panel_maintenance_access(db, user):
+            return _ACCESS_AUTHORIZED
         return _ACCESS_ANONYMOUS
     except HTTPException:
         return _ACCESS_INVALID

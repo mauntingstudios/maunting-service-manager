@@ -224,14 +224,13 @@ def _require_tool_permission(
         action = str(payload.get("action") or "").strip().lower()
         scope = str(payload.get("scope") or "").strip().lower()
         if scope == "panel" and action in ("end", "cancel"):
+            from services import monitoring_maintenance_service
+
+            if not monitoring_maintenance_service.has_panel_maintenance_access(db, user):
+                raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
             has_op = permission_service.has_global_permission(
                 db, user, "monitoring.operator.manage"
             )
-            has_panel_access = permission_service.has_global_permission(
-                db, user, "panel.maintenance.access"
-            )
-            if not (has_op or has_panel_access):
-                raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
             window_id = payload.get("window_id")
             if window_id is not None and not has_op:
                 from models import MonitoringMaintenanceWindow

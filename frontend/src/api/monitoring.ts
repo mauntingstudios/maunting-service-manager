@@ -122,6 +122,7 @@ export interface MonitoringMaintenanceWindow {
   created_at: string | null
   updated_at: string | null
   operator_note?: string | null
+  can_end?: boolean
 }
 
 export interface ServerMaintenanceResponse {

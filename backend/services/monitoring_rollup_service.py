@@ -122,39 +122,14 @@ def _maintenance_intervals_for_bucket(
     bucket_start: datetime,
     bucket_end: datetime,
 ) -> list[tuple[datetime, datetime]]:
-    query = db.query(MonitoringMaintenanceWindow).filter(
-        MonitoringMaintenanceWindow.status.notin_(["ended", "cancelled"]),
-        MonitoringMaintenanceWindow.starts_at < bucket_end,
-        (MonitoringMaintenanceWindow.ends_at.is_(None))
-        | (MonitoringMaintenanceWindow.ends_at > bucket_start),
+    from services import monitoring_maintenance_service
+
+    windows = monitoring_maintenance_service.matching_windows_for_target(
+        db,
+        target=target,
+        range_start=bucket_start,
+        range_end=bucket_end,
     )
-    from sqlalchemy import or_
-
-    scope_filters = [MonitoringMaintenanceWindow.scope == "panel"]
-    if target.server_id is not None:
-        scope_filters.append(
-            (MonitoringMaintenanceWindow.scope == "server")
-            & (MonitoringMaintenanceWindow.server_id == target.server_id)
-        )
-    node_id = target.node_id
-    if node_id is None and target.server_id is not None:
-        from models import Server
-
-        server = db.get(Server, target.server_id)
-        if server is not None:
-            node_id = server.node_id
-    if node_id is not None:
-        scope_filters.append(
-            (MonitoringMaintenanceWindow.scope == "node")
-            & (MonitoringMaintenanceWindow.node_id == node_id)
-        )
-    component_key = component_key_for_target_key(target.target_key)
-    if component_key is not None:
-        scope_filters.append(
-            (MonitoringMaintenanceWindow.scope == "component")
-            & (MonitoringMaintenanceWindow.component_key == component_key)
-        )
-    windows = query.filter(or_(*scope_filters)).all()
     intervals: list[tuple[datetime, datetime]] = []
     for window in windows:
         start = max(_utc(window.starts_at), bucket_start)

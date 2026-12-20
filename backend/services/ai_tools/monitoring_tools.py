@@ -241,7 +241,7 @@ def lies_monitoring_uebersicht(
                 _redact_channel(monitoring_alert_channel_service.channel_to_dict(c))
                 for c in c_rows
             ]
-        if section == "alert_deliveries":
+        if _want("alert_deliveries"):
             d_rows = (
                 db.query(MonitoringAlertDelivery)
                 .filter(
@@ -299,7 +299,7 @@ def lies_monitoring_uebersicht(
                     _redact_channel(monitoring_alert_channel_service.channel_to_dict(c))
                     for c in c_rows
                 ]
-            if section == "alert_deliveries":
+            if _want("alert_deliveries"):
                 d_rows = (
                     db.query(MonitoringAlertDelivery)
                     .filter(

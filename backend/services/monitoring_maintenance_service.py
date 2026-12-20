@@ -199,6 +199,141 @@ def is_component_in_maintenance(db: Session, component_key: str, now: datetime |
     return isinstance(active_maintenance_for_component(db, component_key, now), MonitoringMaintenanceWindow)
 
 
+PANEL_MAINTENANCE_ACCESS_PERMISSIONS: tuple[str, ...] = (
+    "monitoring.operator.manage",
+    "panel.maintenance.access",
+)
+
+
+def has_panel_maintenance_access(db: Session, user: User) -> bool:
+    """Einheitliche Regel fuer Zugriff waehrend und Beenden einer Panel-Wartung."""
+    from services.permission_service import has_global_permission
+
+    return any(
+        has_global_permission(db, user, key)
+        for key in PANEL_MAINTENANCE_ACCESS_PERMISSIONS
+    )
+
+
+def window_active_at(window: MonitoringMaintenanceWindow, at: datetime) -> bool:
+    """Prueft, ob ein Wartungsfenster zum Zeitpunkt ``at`` wirksam ist."""
+    if window.status not in ("scheduled", "active"):
+        return False
+    point = _to_utc(at) or _now()
+    starts = _to_utc(window.starts_at)
+    ends = _to_utc(window.ends_at)
+    if starts is None or starts > point:
+        return False
+    return ends is None or ends > point
+
+
+def _resolve_target_node_id(db: Session | None, target: Any | None) -> int | None:
+    if target is None:
+        return None
+    if getattr(target, "node_id", None) is not None:
+        return int(target.node_id)
+    server_id = getattr(target, "server_id", None)
+    if db is not None and server_id is not None:
+        server = db.get(Server, int(server_id))
+        if server is not None and server.node_id is not None:
+            return int(server.node_id)
+    return None
+
+
+def window_matches_target(
+    window: MonitoringMaintenanceWindow,
+    *,
+    target: Any | None = None,
+    server_id: int | None = None,
+    node_id: int | None = None,
+    component_key: str | None = None,
+    db: Session | None = None,
+) -> bool:
+    """Zentrales Wartungs-Praedikat fuer Alerts, Probes, Rollups und Statusseiten."""
+    if window.scope == "panel":
+        return True
+    if window.scope == "server":
+        sid = (
+            server_id
+            if server_id is not None
+            else (getattr(target, "server_id", None) if target is not None else None)
+        )
+        return sid is not None and window.server_id == sid
+    if window.scope == "node":
+        nid = (
+            node_id
+            if node_id is not None
+            else _resolve_target_node_id(db, target)
+        )
+        return nid is not None and window.node_id == nid
+    if window.scope == "component":
+        component = (window.component_key or "").strip().lower()
+        if not component:
+            return False
+        if component_key is not None:
+            return component == component_key.strip().lower()
+        if target is None:
+            return False
+        mapped = component_key_for_target_key(getattr(target, "target_key", None))
+        if mapped is not None:
+            return component == mapped.strip().lower()
+        if getattr(target, "probe_type", None) == "module_check":
+            return component in {
+                (getattr(target, "target_host", None) or "").strip().lower(),
+                (getattr(target, "name", None) or "").strip().lower(),
+            }
+        return False
+    return False
+
+
+def matching_windows_for_target(
+    db: Session,
+    *,
+    target: Any | None = None,
+    server_id: int | None = None,
+    node_id: int | None = None,
+    component_key: str | None = None,
+    at: datetime | None = None,
+    range_start: datetime | None = None,
+    range_end: datetime | None = None,
+) -> list[MonitoringMaintenanceWindow]:
+    """Liefert alle wirksamen Wartungsfenster fuer ein Ziel (Punkt- oder Zeitfensterabfrage)."""
+    query = db.query(MonitoringMaintenanceWindow).filter(
+        MonitoringMaintenanceWindow.status.in_(("scheduled", "active"))
+    )
+    if at is not None:
+        point = _to_utc(at) or _now()
+        query = query.filter(
+            MonitoringMaintenanceWindow.starts_at <= point,
+            (MonitoringMaintenanceWindow.ends_at.is_(None))
+            | (MonitoringMaintenanceWindow.ends_at > point),
+        )
+    elif range_start is not None and range_end is not None:
+        start_utc = _to_utc(range_start) or _now()
+        end_utc = _to_utc(range_end) or _now()
+        query = query.filter(
+            MonitoringMaintenanceWindow.starts_at < end_utc,
+            (MonitoringMaintenanceWindow.ends_at.is_(None))
+            | (MonitoringMaintenanceWindow.ends_at > start_utc),
+        )
+    resolved_node_id = (
+        node_id if node_id is not None else _resolve_target_node_id(db, target)
+    )
+    windows = query.order_by(MonitoringMaintenanceWindow.id.asc()).all()
+    return [
+        w
+        for w in windows
+        if window_matches_target(
+            w,
+            target=target,
+            server_id=server_id,
+            node_id=resolved_node_id,
+            component_key=component_key,
+            db=db,
+        )
+    ]
+
+
 def is_panel_in_maintenance(db: Session, now: datetime | None = None) -> bool:
     return isinstance(active_maintenance_for_panel(db, now), MonitoringMaintenanceWindow)
 
@@ -237,8 +372,16 @@ def _serialize_window(window: MonitoringMaintenanceWindow, *, include_operator_n
     return payload
 
 
-def serialize_window_for_response(window: MonitoringMaintenanceWindow, *, operator: bool = False) -> dict[str, Any]:
-    return _serialize_window(window, include_operator_note=operator)
+def serialize_window_for_response(
+    window: MonitoringMaintenanceWindow,
+    *,
+    operator: bool = False,
+    can_end: bool | None = None,
+) -> dict[str, Any]:
+    payload = _serialize_window(window, include_operator_note=operator)
+    if can_end is not None:
+        payload["can_end"] = bool(can_end)
+    return payload
 
 
 def _ensure_target_available(
@@ -1037,6 +1180,7 @@ def list_windows(
     server_id: int | None = None,
     scope: str | None = None,
     statuses: tuple[str, ...] | None = None,
+    user_id: Any = _ANY_USER,
     limit: int = 100,
 ) -> list[MonitoringMaintenanceWindow]:
     query = db.query(MonitoringMaintenanceWindow)
@@ -1046,6 +1190,11 @@ def list_windows(
         query = query.filter(MonitoringMaintenanceWindow.scope == scope)
     if statuses:
         query = query.filter(MonitoringMaintenanceWindow.status.in_(statuses))
+    if user_id is not _ANY_USER:
+        if user_id is None:
+            query = query.filter(MonitoringMaintenanceWindow.user_id.is_(None))
+        else:
+            query = query.filter(MonitoringMaintenanceWindow.user_id == user_id)
     return (
         query.order_by(MonitoringMaintenanceWindow.starts_at.desc(), MonitoringMaintenanceWindow.id.desc())
         .limit(max(1, min(int(limit), 500)))

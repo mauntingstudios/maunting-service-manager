@@ -571,26 +571,15 @@ def _maintenance_matches(
     node_id: int | None = None,
     component_key: str | None = None,
 ) -> bool:
-    if window.scope == "panel":
-        return True
-    if window.scope == "server":
-        sid = server_id if server_id is not None else (target.server_id if target else None)
-        return sid is not None and window.server_id == sid
-    if window.scope == "node":
-        nid = node_id if node_id is not None else (target.node_id if target else None)
-        return nid is not None and window.node_id == nid
-    if window.scope == "component":
-        key = (
-            component_key
-            if component_key is not None
-            else (
-                component_key_for_target_key(target.target_key)
-                if target is not None
-                else None
-            )
-        )
-        return key is not None and window.component_key == key
-    return False
+    from services import monitoring_maintenance_service
+
+    return monitoring_maintenance_service.window_matches_target(
+        window,
+        target=target,
+        server_id=server_id,
+        node_id=node_id,
+        component_key=component_key,
+    )
 
 
 def _maintenance_views(windows: list[MonitoringMaintenanceWindow], targets_by_id: dict[int, MonitoringTarget]) -> list[dict[str, Any]]:
