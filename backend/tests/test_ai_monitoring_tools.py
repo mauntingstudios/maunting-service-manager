@@ -624,7 +624,7 @@ def test_propose_monitoring_target_operator_and_customer_crud(db: Session) -> No
             "server_id": own_srv.id,
             "name": "Spielserver Port",
             "probe_type": "tcp",
-            "target_host": "127.0.0.1",
+            "target_address": "127.0.0.1",
             "target_port": 2302,
         },
     )
@@ -1045,7 +1045,7 @@ def test_monitoring_previews_show_real_target_data_and_before_after_changes(
             "scope": "operator",
             "name": "TCP Check",
             "probe_type": "tcp",
-            "target_host": "status.example.com",
+            "target_address": "status.example.com",
             "target_port": 443,
         },
     )

@@ -439,7 +439,11 @@ _PROPOSE_MONITORING_TARGET = _function(
             ],
         },
         "target_url": {"type": ["string", "null"], "maxLength": 1024},
-        "target_host": {"type": ["string", "null"], "maxLength": 255},
+        "target_address": {
+            "type": ["string", "null"],
+            "maxLength": 255,
+            "description": "Ziel-Domain oder IP-Adresse für TCP-/DNS-/PING-Ziele.",
+        },
         "target_port": {"type": ["integer", "null"], "minimum": 1, "maximum": 65535},
         "check_interval_seconds": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400},
         "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300},

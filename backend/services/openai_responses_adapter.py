@@ -422,7 +422,7 @@ async def stream_responses_http(
                 rahmen, corrupt_frames = parse_stream_frame(
                     nutzlast,
                     corrupt_frames=corrupt_frames,
-                    source=f"AI responses stream provider_id={provider.id}",
+                    source=f"AI responses stream provider_id={getattr(provider, 'id', None)}",
                 )
                 if rahmen is None:
                     continue

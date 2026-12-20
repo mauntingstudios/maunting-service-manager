@@ -100,7 +100,7 @@ _TARGET_KEYS = {
     "name",
     "probe_type",
     "target_url",
-    "target_host",
+    "target_address",
     "target_port",
     "check_interval_seconds",
     "timeout_seconds",
@@ -110,6 +110,7 @@ _TARGET_KEYS = {
     "alert_recovery_threshold",
     "alert_cooldown_seconds",
 }
+_TARGET_ARG_TO_FIELD = {"target_address": "target_host"}
 _TARGET_DATA_FIELDS = (
     "name",
     "probe_type",
@@ -869,8 +870,12 @@ def propose_monitoring_target_payload(
         else monitoring_target_service.CUSTOMER_PROBE_TYPES
     )
 
+    normalized_rest = {_TARGET_ARG_TO_FIELD.get(k, k): v for k, v in rest.items()}
+
     if action == "create":
-        raw_fields = {k: rest[k] for k in _TARGET_DATA_FIELDS if k in rest}
+        raw_fields = {
+            k: normalized_rest[k] for k in _TARGET_DATA_FIELDS if k in normalized_rest
+        }
         try:
             req = MonitoringTargetCreate(**raw_fields)
         except ValidationError as exc:
@@ -943,12 +948,12 @@ def propose_monitoring_target_payload(
         )
 
     if action == "update":
-        fields_set = [k for k in _TARGET_DATA_FIELDS if k in rest]
+        fields_set = [k for k in _TARGET_DATA_FIELDS if k in normalized_rest]
         if not fields_set:
             raise AiActionValidationError(
                 "Mindestens ein Feld zum Aendern des Pruefziels ist erforderlich"
             )
-        raw_fields = {k: rest[k] for k in fields_set}
+        raw_fields = {k: normalized_rest[k] for k in fields_set}
         try:
             req_upd = MonitoringTargetUpdate(**raw_fields)
         except ValidationError as exc:

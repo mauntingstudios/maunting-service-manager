@@ -1478,7 +1478,7 @@ async def stream_chat_completion(
                 frame, corrupt_frames = parse_stream_frame(
                     payload,
                     corrupt_frames=corrupt_frames,
-                    source=f"AI provider stream provider_id={provider.id}",
+                    source=f"AI provider stream provider_id={getattr(provider, 'id', None)}",
                     detail=_kurzfassung(f"Ungültiger SSE-Frame: {payload[:100]}"),
                 )
                 if frame is None:

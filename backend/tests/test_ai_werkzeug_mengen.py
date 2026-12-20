@@ -237,14 +237,14 @@ MENGEN = {
 # `propose_monitoring_status_page`, `propose_monitoring_incident`,
 # `propose_monitoring_target`, `propose_monitoring_alert_channel`).
 KATALOG = [
-    (False, False, "off", 152, "0aed2a8e1608f50b92eb6ad740ec08a29ab5bb9003684eb99fee2d86d5f422ac"),
-    (False, False, "review", 152, "554f184f36505d1d9ab5df11ba421a8282550e150c80703fe1e7271570355c5b"),
-    (False, True, "off", 154, "bc59d84a9970bdb48abc212758ebcce88e70279121e7c3e3a0875f8c6ad485e2"),
-    (False, True, "review", 154, "6f7aa2585581472dd18dfdbd883f4ce8cebe387a99daa277a8bd8d2e7ba4606f"),
-    (True, False, "off", 154, "55213218aa60a4763bfb48a97ce4cbc4061446d3baeeeedf3caf024fd76fa2de"),
-    (True, False, "review", 154, "6577b3d6e69768eceff434c7bc683f211916d7714dda7f7cc5b8f9f5f478b265"),
-    (True, True, "off", 156, "75318e283b6e9bd00ef23298eb1902033d34f884a0ac2575ca48d6df76fb0da7"),
-    (True, True, "review", 156, "e81d3e478d8ccfc3c3986dd1dcf5fa5e2a8d9a5ed24b0648ccc29774add741e5"),
+    (False, False, "off", 152, "019262a679653804e12ec56d46d4f9ca50bfd26c651194dac1944c8ed31c7e04"),
+    (False, False, "review", 152, "12b5df3d9a17ecfc3135fa81f04684d59915c275b663c63a01d62b1c2de36023"),
+    (False, True, "off", 154, "45a4a2b2ce49be76a7419b69ab09e3c9f2e55cc69a0c4600db8c4db6514fd76a"),
+    (False, True, "review", 154, "bb14eaa1483e301697cf5fdbb3322e5d18650822a78125373426e33fb18cc640"),
+    (True, False, "off", 154, "1888cdd31d638dcc6f2a28bc38088be6fbc5d3177a19222011b70a6306b05e1a"),
+    (True, False, "review", 154, "a9c0dd07ec458c5e9a3159e4bf3fd8879accda9cea1e6b6899a23a91de053652"),
+    (True, True, "off", 156, "6577a4e06cd3ec311a9be0a95a73c0d27df679e26fe131ca49305fa05d457558"),
+    (True, True, "review", 156, "76c03f838e67fa6be42f06dfe30e5eff36cd5cdb2d8fb929f639de47d3846604"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"

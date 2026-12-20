@@ -660,7 +660,7 @@ async def stream_messages(
                 rahmen, corrupt_frames = parse_stream_frame(
                     nutzlast,
                     corrupt_frames=corrupt_frames,
-                    source=f"Anthropic stream provider_id={provider.id}",
+                    source=f"Anthropic stream provider_id={getattr(provider, 'id', None)}",
                 )
                 if rahmen is None:
                     continue
