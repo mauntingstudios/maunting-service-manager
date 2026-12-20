@@ -233,11 +233,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
-    inspector = sa.inspect(bind)
-    tables = set(inspector.get_table_names())
-    if "shop_entitlements" not in tables:
-        return
-    if "slots_applied" not in _columns(inspector, "shop_entitlements"):
-        return
-    op.execute("UPDATE shop_entitlements SET slots_applied = NULL")
+    """Laesst die Spalte samt Werten unangetastet.
+
+    Ein pauschales Zuruecksetzen auf NULL wuerde Werte verlieren, die vor
+    dieser Revision gesetzt waren oder seitdem zur Laufzeit geschrieben
+    wurden. Revision 20261220_01 entfernt die Spalte beim weiteren Rueckbau.
+    """
+    return

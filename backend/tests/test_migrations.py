@@ -1927,27 +1927,41 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
             9008: 0,
         }
 
-        # Rueckwaerts auf 01 setzt den Backfill zurueck, erneutes Upgrade
-        # rechnet aus derselben Datenbasis wieder gleich.
+        # Rueckwaerts auf 01 laesst Werte stehen: gesetzte (9005 = 99), vor
+        # 02 gesetzte und nach 02 gefuellte Werte ueberleben auch ein
+        # erneutes Upgrade.
+        erwartet = {
+            9001: 0,
+            9002: 5,
+            9003: 5,
+            9004: 0,
+            9005: 99,
+            9006: 0,
+            9007: 0,
+            9008: 0,
+        }
         command.downgrade(config, "20261220_01")
         with engine.connect() as conn:
-            assert (
+            werte = dict(
                 conn.execute(
-                    text("SELECT COUNT(*) FROM shop_entitlements WHERE slots_applied IS NOT NULL")
-                ).scalar()
-                == 0
+                    text(
+                        "SELECT id, slots_applied FROM shop_entitlements "
+                        "WHERE id BETWEEN 9001 AND 9008"
+                    )
+                ).all()
             )
+        assert werte == erwartet
         command.upgrade(config, "head")
         with engine.connect() as conn:
             werte = dict(
                 conn.execute(
                     text(
                         "SELECT id, slots_applied FROM shop_entitlements "
-                        "WHERE id IN (9001, 9002, 9003, 9004)"
+                        "WHERE id BETWEEN 9001 AND 9008"
                     )
                 ).all()
             )
-        assert werte == {9001: 0, 9002: 5, 9003: 5, 9004: 0}
+        assert werte == erwartet
 
         command.downgrade(config, "20261219_02")
         assert "slots_applied" not in {
