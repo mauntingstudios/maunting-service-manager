@@ -1682,7 +1682,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261219_02"]
+        assert script.get_heads() == ["20261220_01"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1690,6 +1690,38 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
 
         assert ext_tables.isdisjoint(set(inspect(engine).get_table_names()))
         # Zurueck geht es nur ueber einen Neuaufbau (siehe Kosmetik-Test).
+    finally:
+        engine.dispose()
+        settings.database_url = vorher
+
+
+def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
+    """20261220_01: shop_entitlements.slots_applied laesst sich ab- und aufbauen."""
+    from pathlib import Path
+
+    from alembic import command
+    from sqlalchemy import create_engine, inspect
+
+    import models  # noqa: F401
+    from config import settings
+    from database import Base
+
+    db_url = pg_wegwerf("shop-slots-applied")
+    vorher = settings.database_url
+    settings.database_url = db_url
+    config = _memory_migration_config(Path(__file__).resolve().parent.parent)
+    engine = create_engine(db_url)
+    try:
+        Base.metadata.create_all(engine)
+        command.stamp(config, "head")
+        command.downgrade(config, "20261219_02")
+        assert "slots_applied" not in {
+            c["name"] for c in inspect(engine).get_columns("shop_entitlements")
+        }
+        command.upgrade(config, "head")
+        assert "slots_applied" in {
+            c["name"] for c in inspect(engine).get_columns("shop_entitlements")
+        }
     finally:
         engine.dispose()
         settings.database_url = vorher

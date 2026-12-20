@@ -122,7 +122,7 @@ def _attach_addon_entitlement(
 # ── Fund 5: Slot-Add-ons nicht doppelt zaehlen ─────────────────────────────
 
 
-def test_reconcile_slots_without_server_entitlement_does_not_grow(
+def test_reconcile_slots_without_server_entitlement_adds_and_removes_extras_without_growth(
     db: Session, regular_user: User
 ) -> None:
     server = Server(
@@ -135,12 +135,12 @@ def test_reconcile_slots_without_server_entitlement_does_not_grow(
     db.commit()
     db.refresh(server)
 
-    # 20 Slots direkt konfiguriert (ohne Server-Entitlement), dazu +5 Slot-Add-on
+    # 20 Basis-Slots direkt konfiguriert (ohne Server-Vertrag)
     shop_slot_service.apply_server_slots(db, server, 20)
     db.commit()
 
-    addon = ShopAddon(
-        slug=f"slots-{uuid4().hex[:8]}",
+    addon5 = ShopAddon(
+        slug=f"slots5-{uuid4().hex[:8]}",
         name="+5 Slots",
         category="slots",
         scope="server",
@@ -151,19 +151,138 @@ def test_reconcile_slots_without_server_entitlement_does_not_grow(
         extra_slots=5,
         active=True,
     )
-    db.add(addon)
+    addon3 = ShopAddon(
+        slug=f"slots3-{uuid4().hex[:8]}",
+        name="+3 Slots",
+        category="slots",
+        scope="server",
+        price_cents=149,
+        currency="EUR",
+        billing_interval="month",
+        tax_rate_percent=19,
+        extra_slots=3,
+        active=True,
+    )
+    db.add_all([addon5, addon3])
     db.commit()
-    _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
 
-    # Mehrfacher Abgleich darf NICHT 20 -> 25 -> 30 hochzaehlen!
+    # 1. +5 Add-on kommt dazu -> 20 + 5 = 25, mehrfacher Abgleich bleibt bei 25
+    ent5 = _attach_addon_entitlement(db, regular_user, addon5, server_id=server.id)
+    assert shop_slot_service.read_configured_slots(db, server) == 25
+
     r1 = shop_slot_service.reconcile_server_slots(db, server.id)
     r2 = shop_slot_service.reconcile_server_slots(db, server.id)
+    r3 = shop_slot_service.reconcile_server_slots(db, server.id)
     db.refresh(server)
 
-    assert r1["changed"] is False
-    assert r2["changed"] is False
+    assert r1 == {"changed": True, "slots": 25}
+    assert r2 == {"changed": False, "slots": 25}
+    assert r3 == {"changed": False, "slots": 25}
+    assert shop_slot_service._applied_slots(db, server) == 25
+    assert shop_slot_service.read_configured_slots(db, server) == 25
+
+    # 2. Zweites +3 Add-on kommt dazu -> 20 + 8 = 28, wiederholter Abgleich stabil
+    ent3 = _attach_addon_entitlement(db, regular_user, addon3, server_id=server.id)
+    assert shop_slot_service.read_configured_slots(db, server) == 28
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": True,
+        "slots": 28,
+    }
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": False,
+        "slots": 28,
+    }
+
+    # 3. Erstes +5 Add-on faellt weg -> 20 + 3 = 23
+    ent5.status = "revoked"
+    db.commit()
+    assert shop_slot_service.read_configured_slots(db, server) == 23
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": True,
+        "slots": 23,
+    }
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": False,
+        "slots": 23,
+    }
+
+    # 4. Zweites +3 Add-on faellt weg -> zurueck auf Basis 20
+    ent3.status = "revoked"
+    db.commit()
+    assert shop_slot_service.read_configured_slots(db, server) == 20
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": True,
+        "slots": 20,
+    }
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": False,
+        "slots": 20,
+    }
+    db.refresh(server)
     assert shop_slot_service._applied_slots(db, server) == 20
     assert shop_slot_service.read_configured_slots(db, server) == 20
+
+
+def test_update_server_slots_without_entitlement_preserves_extra_and_restores_base_on_revoke(
+    client: TestClient,
+    owner_cookies: dict,
+    regular_user: User,
+    db: Session,
+) -> None:
+    server = Server(
+        name=f"slot-admin-no-ent-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-admin-no-ent-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    db.refresh(server)
+
+    addon5 = ShopAddon(
+        slug=f"slots-admin-{uuid4().hex[:8]}",
+        name="+5 Slots",
+        category="slots",
+        scope="server",
+        price_cents=199,
+        currency="EUR",
+        billing_interval="month",
+        tax_rate_percent=19,
+        extra_slots=5,
+        active=True,
+    )
+    db.add(addon5)
+    db.commit()
+    ent5 = _attach_addon_entitlement(db, regular_user, addon5, server_id=server.id)
+
+    res = client.post(
+        f"/api/shop/servers/{server.id}/slots",
+        cookies=owner_cookies,
+        headers=_csrf(owner_cookies),
+        json={"slots": 16},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["slots"] == 21
+
+    db.expire_all()
+    fresh_server = db.get(Server, server.id)
+    assert fresh_server is not None
+    assert shop_slot_service.read_configured_slots(db, fresh_server) == 21
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": False,
+        "slots": 21,
+    }
+
+    fresh_ent5 = db.get(ShopEntitlement, ent5.id)
+    assert fresh_ent5 is not None
+    fresh_ent5.status = "revoked"
+    db.commit()
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": True,
+        "slots": 16,
+    }
+    db.refresh(fresh_server)
+    assert shop_slot_service._applied_slots(db, fresh_server) == 16
 
 
 def test_update_server_slots_writes_base_plus_extra_and_keeps_base_on_entitlement(

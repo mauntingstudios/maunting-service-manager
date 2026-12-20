@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 
 from blueprints.registry import get_registry
 from blueprints.schema import BlueprintPlayers
-from models import Server, ShopEntitlement
-from services import server_config_wishes, server_runtime_env
+from models import Server, ShopAddon, ShopEntitlement
+from services import addon_quota_service, server_config_wishes, server_runtime_env
 
 logger = logging.getLogger(__name__)
 
@@ -96,16 +96,62 @@ def _applied_slots(db: Session, server: Server) -> int | None:
     return None
 
 
+def _all_slot_addon_rows(
+    db: Session, server_id: int
+) -> list[tuple[ShopEntitlement, ShopAddon]]:
+    """Alle Slot-Add-ons eines Servers (inkl. ausgelaufener/widerrufener fuer ``slots_applied``)."""
+    return (
+        db.query(ShopEntitlement, ShopAddon)
+        .join(ShopAddon, ShopAddon.id == ShopEntitlement.addon_id)
+        .filter(
+            ShopEntitlement.server_id == server_id,
+            ShopEntitlement.kind == "addon",
+            ShopAddon.category == "slots",
+            ShopAddon.extra_slots.isnot(None),
+        )
+        .all()
+    )
+
+
+def _active_slot_addon_rows(
+    db: Session,
+    server_id: int,
+    *,
+    all_rows: list[tuple[ShopEntitlement, ShopAddon]] | None = None,
+) -> list[tuple[ShopEntitlement, ShopAddon]]:
+    """Aktive, nicht pausierte Slot-Add-on-Zeilen eines Servers."""
+    rows = _all_slot_addon_rows(db, server_id) if all_rows is None else all_rows
+    pausiert = addon_quota_service.server_pausiert(db, server_id)
+    return [
+        (ent, addon)
+        for ent, addon in rows
+        if addon_quota_service.zaehlt(ent, server_pausiert=pausiert)
+    ]
+
+
+def mark_slot_addons_applied(db: Session, server_id: int) -> None:
+    """Merkt je Slot-Add-on die aktuell angewandten Extra-Slots (0 fuer inaktive)."""
+    all_rows = _all_slot_addon_rows(db, server_id)
+    if not all_rows:
+        return
+    aktiv_ids = {
+        ent.id for ent, _ in _active_slot_addon_rows(db, server_id, all_rows=all_rows)
+    }
+    for ent, addon in all_rows:
+        ent.slots_applied = (
+            max(0, int(addon.extra_slots or 0)) if ent.id in aktiv_ids else 0
+        )
+    db.flush()
+
+
 @dataclass(frozen=True)
 class EffektiveSlots:
     """Einheitliche Slot-Berechnung mit klarer Trennung von Basis und Extras.
 
-    - ``basis``: Im aktiven Server-Vertrag gebuchte Basis-Slots (``None`` ohne Vertrag).
+    - ``basis``: Basis-Slots (aus aktivem Server-Vertrag oder ``applied - bereits``).
     - ``extra``: Summe aktiver servergebundener Slot-Add-ons.
     - ``applied``: Zuletzt in das Blueprint-Ziel (config_wishes / Runtime-Env) geschriebener Wert.
-    - ``gesamt``: Wirksame Gesamt-Slots. Mit Vertrag gilt ``basis + extra``; ohne
-      Vertrag enthaelt ``applied`` bereits den konfigurierten Zielwert und wird
-      nicht erneut mit ``extra`` addiert.
+    - ``gesamt``: Wirksame Gesamt-Slots (immer ``basis + extra``, ohne Doppelzaehlung).
     """
 
     basis: int | None
@@ -121,19 +167,25 @@ def effektive_slots(
     basis_override: int | None = None,
 ) -> EffektiveSlots:
     """Zentrale Slot-Berechnung fuer Lesen, Abgleich und Setzen."""
-    from services import storage_quota_service
-
-    basis = (
-        int(basis_override)
-        if basis_override is not None
-        else _entitlement_slots(db, server.id)
-    )
+    all_rows = _all_slot_addon_rows(db, server.id)
+    active_rows = _active_slot_addon_rows(db, server.id, all_rows=all_rows)
+    extra = sum(max(0, int(addon.extra_slots or 0)) for _, addon in active_rows)
+    bereits = sum(max(0, int(ent.slots_applied or 0)) for ent, _ in all_rows)
     applied = _applied_slots(db, server)
-    extra = max(0, int(storage_quota_service.resolve_server(db, server.id).slots or 0))
+
+    if basis_override is not None:
+        basis: int | None = int(basis_override)
+    else:
+        ent_basis = _entitlement_slots(db, server.id)
+        if ent_basis is not None:
+            basis = ent_basis
+        elif applied is not None:
+            basis = max(0, int(applied) - bereits)
+        else:
+            basis = None
+
     if basis is not None:
-        gesamt: int | None = int(basis) + extra
-    elif applied is not None:
-        gesamt = int(applied)
+        gesamt: int | None = basis + extra
     elif extra > 0:
         gesamt = extra
     else:
@@ -228,9 +280,13 @@ def _reconcile_slots(
         )
         return {"changed": False, "pending": True, "slots": ziel}
     if stand.applied == ziel:
+        mark_slot_addons_applied(db, server.id)
+        if commit:
+            db.commit()
         return {"changed": False, "slots": ziel}
     try:
         apply_server_slots(db, server, ziel, commit_env=False)
+        mark_slot_addons_applied(db, server.id)
     except SlotConfigurationError:
         logger.warning(
             "Gebuchte Slots (%s) fuer Server %s konnten nicht gesetzt werden",

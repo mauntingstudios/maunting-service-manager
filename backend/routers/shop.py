@@ -1786,6 +1786,7 @@ def update_server_slots(
         result = shop_slot_service.apply_server_slots(db, server, ziel_slots)
     except shop_slot_service.SlotConfigurationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    shop_slot_service.mark_slot_addons_applied(db, server.id)
 
     active_ent = (
         db.query(ShopEntitlement)

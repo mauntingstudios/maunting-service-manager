@@ -686,6 +686,8 @@ class ShopEntitlement(Base):
     disk_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Platte in GB, die dieses Add-on bereits auf den Server gelegt hat.
     disk_applied_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Extra-Slots, die dieses Add-on bereits in die Serverkonfiguration geschrieben hat.
+    slots_applied: Mapped[int | None] = mapped_column(Integer, nullable=True)
     preferred_node_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("nodes.id", ondelete="SET NULL"), nullable=True
     )
