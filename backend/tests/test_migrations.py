@@ -1682,7 +1682,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261220_01"]
+        assert script.get_heads() == ["20261220_02"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1696,7 +1696,8 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
 
 
 def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
-    """20261220_01: Spalte mit Bestands-Backfill, idempotent ab- und aufbaubar."""
+    """20261220_01/02: Spalte plus nachgezogener Bestand ab gestempelter Revision."""
+    import json
     from pathlib import Path
 
     from alembic import command
@@ -1721,21 +1722,57 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
             c["name"] for c in inspect(engine).get_columns("shop_entitlements")
         }
 
+        def _wish(wert: str) -> str:
+            return json.dumps(
+                [
+                    {
+                        "datei": "Pal/Saved/Config/LinuxServer/PalWorldSettings.ini",
+                        "art": "ini",
+                        "sektion": "/Script/Pal.PalGameWorldSettings",
+                        "schluessel": "ServerPlayerMaxNum",
+                        "wert": wert,
+                    }
+                ]
+            )
+
         with Session(engine) as session:
             user = User(username="slot-mig", password_hash="x", is_active=True)
-            aktiv = Server(
-                name="mig-aktiv",
+            s1 = Server(
+                name="mig-ohne-vertrag-16",
                 game_type="palworld",
-                install_dir="/tmp/mig-aktiv",
+                install_dir="/tmp/mig-s1",
                 status="stopped",
+                config_wishes_json=_wish("16"),
             )
-            pausiert = Server(
+            s2 = Server(
+                name="mig-ohne-vertrag-21",
+                game_type="palworld",
+                install_dir="/tmp/mig-s2",
+                status="stopped",
+                config_wishes_json=_wish("21"),
+            )
+            s3 = Server(
+                name="mig-mit-vertrag",
+                game_type="palworld",
+                install_dir="/tmp/mig-s3",
+                status="stopped",
+                config_wishes_json=_wish("21"),
+            )
+            s4 = Server(
                 name="mig-pausiert",
                 game_type="palworld",
-                install_dir="/tmp/mig-pausiert",
+                install_dir="/tmp/mig-s4",
                 status="stopped",
+                config_wishes_json=_wish("21"),
             )
-            session.add_all([user, aktiv, pausiert])
+            s5 = Server(
+                name="mig-bereits-gesetzt",
+                game_type="palworld",
+                install_dir="/tmp/mig-s5",
+                status="stopped",
+                config_wishes_json=_wish("21"),
+            )
+            session.add_all([user, s1, s2, s3, s4, s5])
             session.flush()
             addon = ShopAddon(
                 slug="mig-slots",
@@ -1761,12 +1798,12 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
             session.add_all([addon, order])
             session.flush()
             items = []
-            for index in range(4):
+            for index in range(8):
                 item = ShopOrderItem(
                     order_id=order.id,
-                    kind="addon" if index < 3 else "plan",
-                    game_type="addon:slots" if index < 3 else "palworld",
-                    addon_id=addon.id if index < 3 else None,
+                    kind="addon" if index < 6 else "plan",
+                    game_type="addon:slots" if index < 6 else "palworld",
+                    addon_id=addon.id if index < 6 else None,
                     name="Migration",
                     quantity=1,
                     unit_price_cents=119,
@@ -1774,7 +1811,7 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
                     net_cents=100,
                     tax_cents=19,
                     gross_cents=119,
-                    slots=5 if index < 3 else 10,
+                    slots=5 if index < 6 else 10,
                 )
                 session.add(item)
                 items.append(item)
@@ -1783,18 +1820,28 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
                 "user": user.id,
                 "order": order.id,
                 "addon": addon.id,
-                "aktiv": aktiv.id,
-                "pausiert": pausiert.id,
+                "s1": s1.id,
+                "s2": s2.id,
+                "s3": s3.id,
+                "s4": s4.id,
+                "s5": s5.id,
                 "items": [item.id for item in items],
             }
             session.commit()
 
         with engine.begin() as conn:
-            for ent_id, kind, addon_id, server_id, status, paused, slots in (
-                (9001, "addon", ids["addon"], ids["aktiv"], "active", False, 5),
-                (9002, "addon", ids["addon"], ids["pausiert"], "active", False, 5),
-                (9003, "addon", ids["addon"], ids["aktiv"], "revoked", False, 5),
-                (9004, "server", None, ids["pausiert"], "active", True, 10),
+            ent_rows = (
+                (9001, "addon", ids["addon"], ids["s1"], "active", False, 5),
+                (9002, "addon", ids["addon"], ids["s2"], "active", False, 5),
+                (9003, "addon", ids["addon"], ids["s3"], "active", False, 5),
+                (9004, "addon", ids["addon"], ids["s4"], "active", False, 5),
+                (9005, "addon", ids["addon"], ids["s5"], "active", False, 5),
+                (9006, "server", None, ids["s3"], "active", False, 16),
+                (9007, "server", None, ids["s4"], "active", True, 16),
+                (9008, "addon", ids["addon"], ids["s1"], "revoked", False, 5),
+            )
+            for index, (ent_id, kind, addon_id, server_id, status, paused, slots) in enumerate(
+                ent_rows
             ):
                 conn.execute(
                     text(
@@ -1809,7 +1856,7 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
                         "id": ent_id,
                         "user_id": ids["user"],
                         "order_id": ids["order"],
-                        "item_id": ids["items"][min(ent_id - 9001, 3)],
+                        "item_id": ids["items"][index],
                         "kind": kind,
                         "addon_id": addon_id,
                         "server_id": server_id,
@@ -1818,45 +1865,77 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
                         "paused": paused,
                     },
                 )
-
-        command.upgrade(config, "head")
-        with engine.connect() as conn:
-            werte = dict(
+            for server_id in (ids["s2"], ids["s5"]):
                 conn.execute(
                     text(
-                        "SELECT id, slots_applied FROM shop_entitlements "
-                        "WHERE id BETWEEN 9001 AND 9004"
-                    )
-                ).all()
-            )
-        assert werte == {9001: 5, 9002: 0, 9003: 0, 9004: 0}
+                        "INSERT INTO audit_logs "
+                        "(user_id, action, target_type, target_id, origin, details, created_at) "
+                        "VALUES (:user_id, 'shop.server.slots_updated', 'server', :tid, "
+                        " 'direct', :details, now())"
+                    ),
+                    {
+                        "user_id": ids["user"],
+                        "tid": str(server_id),
+                        "details": json.dumps(
+                            {"slots": 21, "base_slots": 16, "extra_slots": 5}
+                        ),
+                    },
+                )
 
-        # Zweiter Lauf mit bereits vorhandener Spalte: kein Fehler, nur NULL
-        # wird befuellt, ein gesetzter Wert bleibt unangetastet.
-        command.downgrade(config, "20261219_02")
-        assert "slots_applied" not in {
-            c["name"] for c in inspect(engine).get_columns("shop_entitlements")
-        }
+        # Ausgelieferter Stand: 01 ist gestempelt, Spalte da, Werte NULL.
+        command.upgrade(config, "20261220_01")
+        with engine.connect() as conn:
+            version = conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar()
+            assert version == "20261220_01"
+            assert (
+                conn.execute(
+                    text("SELECT COUNT(*) FROM shop_entitlements WHERE slots_applied IS NULL")
+                ).scalar()
+                == len(ent_rows)
+            )
         with engine.begin() as conn:
             conn.execute(
-                text("ALTER TABLE shop_entitlements ADD COLUMN slots_applied INTEGER")
+                text("UPDATE shop_entitlements SET slots_applied = 99 WHERE id = 9005")
             )
-            conn.execute(
-                text(
-                    "INSERT INTO shop_entitlements "
-                    "(id, user_id, order_id, order_item_id, kind, label, addon_id, "
-                    " server_id, slots, status, provisioning_status, created_at, "
-                    " slots_applied) "
-                    "VALUES (9005, :user_id, :order_id, :item_id, 'addon', 'Migration', "
-                    " :addon_id, :server_id, 5, 'active', 'ready', now(), 99)"
-                ),
-                {
-                    "user_id": ids["user"],
-                    "order_id": ids["order"],
-                    "item_id": ids["items"][0],
-                    "addon_id": ids["addon"],
-                    "server_id": ids["aktiv"],
-                },
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            version = conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar()
+            assert version == "20261220_02"
+            werte = dict(
+                conn.execute(
+                    text(
+                        "SELECT id, slots_applied FROM shop_entitlements "
+                        "WHERE id BETWEEN 9001 AND 9008"
+                    )
+                ).all()
+            )
+        # s1: Basis-only 16 -> Extra nicht angewandt; s2: Audit belegt 16+5;
+        # s3: Vertrag 16 + 5; s4: Server pausiert; s5: gesetzter Wert bleibt.
+        assert werte == {
+            9001: 0,
+            9002: 5,
+            9003: 5,
+            9004: 0,
+            9005: 99,
+            9006: 0,
+            9007: 0,
+            9008: 0,
+        }
+
+        # Rueckwaerts auf 01 setzt den Backfill zurueck, erneutes Upgrade
+        # rechnet aus derselben Datenbasis wieder gleich.
+        command.downgrade(config, "20261220_01")
+        with engine.connect() as conn:
+            assert (
+                conn.execute(
+                    text("SELECT COUNT(*) FROM shop_entitlements WHERE slots_applied IS NOT NULL")
+                ).scalar()
+                == 0
             )
         command.upgrade(config, "head")
         with engine.connect() as conn:
@@ -1864,11 +1943,12 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
                 conn.execute(
                     text(
                         "SELECT id, slots_applied FROM shop_entitlements "
-                        "WHERE id IN (9001, 9005)"
+                        "WHERE id IN (9001, 9002, 9003, 9004)"
                     )
                 ).all()
             )
-        assert werte == {9001: 5, 9005: 99}
+        assert werte == {9001: 0, 9002: 5, 9003: 5, 9004: 0}
+
         command.downgrade(config, "20261219_02")
         assert "slots_applied" not in {
             c["name"] for c in inspect(engine).get_columns("shop_entitlements")

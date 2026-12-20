@@ -403,6 +403,88 @@ def test_legacy_backfill_prevents_double_count_without_server_entitlement(
     assert shop_slot_service.read_configured_slots(db, server) == 21
 
 
+def test_not_applied_extra_keeps_base_and_reconcile_adds_it_once(
+    db: Session, regular_user: User
+) -> None:
+    """Basis 16, Extra 5 noch nicht angewandt -> nach Abgleich 21, stabil."""
+    server = Server(
+        name=f"slot-open-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-open-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    addon = _slot_addon(db, extra_slots=5)
+    ent = _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+    shop_slot_service.apply_server_slots(db, server, 16)
+    ent.slots_applied = 0
+    db.commit()
+
+    stand = shop_slot_service.effektive_slots(db, server)
+    assert stand.basis == 16
+    assert stand.gesamt == 21
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": True,
+        "slots": 21,
+    }
+    db.refresh(ent)
+    assert ent.slots_applied == 5
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": False,
+        "slots": 21,
+    }
+
+
+def test_apply_server_slots_previous_slots_ignores_unapplied_extra(
+    db: Session, regular_user: User
+) -> None:
+    server = Server(
+        name=f"slot-prev-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-prev-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    addon = _slot_addon(db, extra_slots=5)
+    ent = _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+    shop_slot_service.apply_server_slots(db, server, 16)
+    ent.slots_applied = 0
+    db.commit()
+
+    result = shop_slot_service.apply_server_slots(db, server, 20)
+    assert result["previous_slots"] == 16
+    assert result["downgrade_warning"] is False
+
+
+def test_sync_server_slots_locks_server_row(db: Session) -> None:
+    from sqlalchemy import event
+
+    server = Server(
+        name=f"slot-lock-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-lock-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+
+    statements: list[str] = []
+
+    def _sammeln(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", _sammeln)
+    try:
+        shop_slot_service.sync_server_slots(db, server, base_slots=16)
+    finally:
+        event.remove(engine, "before_cursor_execute", _sammeln)
+
+    assert any("FOR UPDATE" in statement.upper() for statement in statements)
+
+
 @pytest.mark.parametrize("mit_vertrag", [False, True])
 def test_hoster_slots_preserve_extra_and_stay_stable(
     db: Session, regular_user: User, mit_vertrag: bool
