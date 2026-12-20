@@ -581,14 +581,16 @@ def apply_payment(
     order.paid_at = jetzt
     order.payment_provider = provider
     order.payment_reference = reference
-    if getattr(order, "extend_subscription_id", None) is not None:
+    is_extension = getattr(order, "extend_subscription_id", None) is not None
+    if is_extension:
         _apply_subscription_extension(db, order, jetzt)
     else:
         _grant_entitlements(db, order, jetzt)
     from services import cosmetic_service, pass_service
 
     if (
-        db.query(ShopOrderItem.id)
+        not is_extension
+        and db.query(ShopOrderItem.id)
         .filter(ShopOrderItem.order_id == order.id, ShopOrderItem.kind == "pass")
         .first()
         is not None
@@ -686,6 +688,7 @@ def _apply_subscription_extension(
     )
     target_sub.delete_server_on_end = False
     _set_entitlements_status(db, target_sub, "active")
+    _sync_pass_from_shop_subscription(db, target_sub)
 
 
 def _grant_entitlements(db: Session, order: ShopOrder, jetzt: datetime) -> None:
@@ -2027,6 +2030,19 @@ def extend_subscription(
     if vorhanden is not None:
         return vorhanden
 
+    orig_item = (
+        db.query(ShopOrderItem)
+        .filter(ShopOrderItem.id == subscription.order_item_id)
+        .first()
+    )
+    if (subscription.game_type or "").startswith("pass:") or (
+        orig_item is not None and orig_item.kind == "pass"
+    ):
+        raise ShopOrderError(
+            "Pass-Abonnements koennen nicht ueber die Server-Verlaengerung "
+            "verlaengert werden; bitte nutze den Pass-Bereich."
+        )
+
     short_tier: dict[str, object] | None = None
     if duration_days is not None:
         if subscription.addon_id is not None:
@@ -2070,11 +2086,6 @@ def extend_subscription(
     ):
         raise ShopOrderError("Aktives wiederkehrendes Abo verlaengert sich automatisch")
 
-    orig_item = (
-        db.query(ShopOrderItem)
-        .filter(ShopOrderItem.id == subscription.order_item_id)
-        .first()
-    )
     orig_order = (
         db.query(ShopOrder).filter(ShopOrder.id == subscription.order_id).first()
     )

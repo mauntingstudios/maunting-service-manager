@@ -664,7 +664,7 @@ def start_my_order_checkout(
                 status_code=409,
                 detail="Gutscheinrabatt hat sich geaendert; bitte Bestellung neu anlegen",
             )
-        is_abo = order.months == 1 and getattr(order, "billing_mode", "subscription") == "subscription"
+        is_abo = stripe_service.is_recurring_subscription_order(order)
         if (
             (coupon.max_redemptions is not None or is_abo)
             and not coupon.stripe_promotion_code_id

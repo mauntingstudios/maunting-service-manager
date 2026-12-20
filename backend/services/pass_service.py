@@ -25,6 +25,7 @@ from models import (
     RolePermission,
     ShopOrder,
     ShopOrderItem,
+    ShopPaymentEvent,
     ShopSubscription,
     User,
     UserPassSubscription,
@@ -77,7 +78,46 @@ def _utc(value: datetime | None) -> datetime | None:
 
 
 def _add_months(dt: datetime, months: int) -> datetime:
-    return dt + timedelta(days=30 * max(1, months))
+    return shop_order_service._add_months(dt, max(1, months))
+
+
+def _plan_rank(plan: PassPlan | None) -> tuple[int, int, int]:
+    if plan is None:
+        return (-1, -1, -1)
+    return (
+        0 if plan.is_default_free else 1,
+        int(plan.monthly_price_cents or 0),
+        int(plan.sort_order or 0),
+    )
+
+
+def _is_subscription_still_live(sub: UserPassSubscription, now: datetime) -> bool:
+    end = _utc(sub.current_period_end)
+    if end is None:
+        return True
+    if sub.status == "past_due":
+        return end + pass_entitlement_service.PAST_DUE_GRACE > now
+    if sub.source == "stripe" and not sub.cancel_at_period_end:
+        return end + timedelta(hours=24) > now
+    return end > now
+
+
+def _can_gift_extend_subscription(
+    existing: UserPassSubscription, gift_plan: PassPlan
+) -> bool:
+    """Prueft, ob ein Geschenk das bestehende Abo verlustfrei verlaengern/aufwerten darf.
+
+    Stripe-Abos (wiederkehrende Fremdabbuchung) und Admin-/unbefristete Stufen
+    sowie hoehere Stufen (Downgrade-Schutz) duerfen durch ein Geschenk niemals
+    angefasst oder gekuendigt werden.
+    """
+    if existing.source not in ("prepaid", "gift"):
+        return False
+    if existing.current_period_end is None:
+        return False
+    return existing.plan_id == gift_plan.id or _plan_rank(gift_plan) >= _plan_rank(
+        existing.plan
+    )
 
 
 def _require_passes_enabled(db: Session) -> None:
@@ -595,6 +635,25 @@ def create_pass_checkout(
             raise PassValidationError("Du kannst den Tarif nicht an dich selbst verschenken.")
 
     is_gift = target_user.id != user.id
+    if is_gift:
+        existing_target_sub = (
+            db.query(UserPassSubscription)
+            .filter(
+                UserPassSubscription.user_id == target_user.id,
+                UserPassSubscription.status.in_(("active", "past_due")),
+            )
+            .order_by(UserPassSubscription.id.desc())
+            .first()
+        )
+        if (
+            existing_target_sub is not None
+            and _is_subscription_still_live(existing_target_sub, _now())
+            and not _can_gift_extend_subscription(existing_target_sub, plan)
+        ):
+            raise PassConflictError(
+                "Dieses Konto hat bereits ein aktives Pass-Abonnement, das nicht "
+                "durch ein Geschenk geändert werden kann."
+            )
 
     try:
         buyer = _billing_helpers.normalize_buyer_fields(
@@ -748,6 +807,7 @@ def on_order_paid(db: Session, order: ShopOrder) -> None:
         if plan is None:
             continue
 
+        gift_event_id = f"pass_gift_applied:{order.id}"
         existing_for_order = (
             db.query(UserPassSubscription)
             .filter(UserPassSubscription.order_id == order.id)
@@ -755,23 +815,113 @@ def on_order_paid(db: Session, order: ShopOrder) -> None:
         )
         if existing_for_order is not None:
             continue
+        if (
+            db.query(ShopPaymentEvent.id)
+            .filter(ShopPaymentEvent.event_id == gift_event_id)
+            .first()
+            is not None
+        ):
+            continue
 
         is_gift = target_user_id != order.user_id
+        now = _now()
+        interval = (
+            order.billing_interval
+            if order.billing_interval in ("month", "year")
+            else "month"
+        )
+        months = order.months or (12 if interval == "year" else 1)
+
+        if is_gift:
+            # Ein Geschenk darf niemals ein laufendes bezahltes Stripe-Abo kuendigen
+            # oder den Beschenkten auf eine niedrigere Stufe rueckstufen.
+            existing_target = (
+                db.query(UserPassSubscription)
+                .filter(
+                    UserPassSubscription.user_id == target_user_id,
+                    UserPassSubscription.status.in_(("active", "past_due")),
+                )
+                .order_by(UserPassSubscription.id.desc())
+                .with_for_update()
+                .first()
+            )
+            if existing_target is not None and not _is_subscription_still_live(
+                existing_target, now
+            ):
+                existing_target.status = "expired"
+                existing_target.updated_at = now
+                db.flush()
+                existing_target = None
+
+            if existing_target is not None:
+                if _can_gift_extend_subscription(existing_target, plan):
+                    existing_end = _utc(existing_target.current_period_end)
+                    base = (
+                        existing_end
+                        if (existing_end is not None and existing_end > now)
+                        else now
+                    )
+                    existing_target.current_period_end = _add_months(base, months)
+                    if existing_target.plan_id != plan.id and _plan_rank(
+                        plan
+                    ) > _plan_rank(existing_target.plan):
+                        existing_target.plan_id = plan.id
+                    existing_target.status = "active"
+                    existing_target.cancel_at_period_end = True
+                    existing_target.updated_at = now
+                    db.add(
+                        ShopPaymentEvent(
+                            event_id=gift_event_id,
+                            event_type="pass_gift_applied",
+                            order_id=order.id,
+                            status="processed",
+                        )
+                    )
+                    db.flush()
+                    pass_entitlement_service.reconcile_user_after_pass_change(
+                        db, target_user_id, reason="gift_extended"
+                    )
+                    brand = pass_entitlement_service.pass_brand_name(db)
+                    _publish_pass_notice(
+                        db,
+                        user_id=target_user_id,
+                        event_type="pass_activated",
+                        title=f"{brand}: Stufe „{plan.name}“ verlängert",
+                        body="Dein Pass wurde per Geschenk ohne Restzeitverlust verlängert.",
+                    )
+                else:
+                    audit_service.record_privileged_action(
+                        db,
+                        user_id=order.user_id,
+                        action="passes.gift.blocked_active_subscription",
+                        target_type="shop_order",
+                        target_id=order.id,
+                        details={
+                            "target_user_id": target_user_id,
+                            "existing_sub_id": existing_target.id,
+                            "existing_source": existing_target.source,
+                            "existing_plan_id": existing_target.plan_id,
+                            "gift_plan_id": plan.id,
+                        },
+                    )
+                    db.flush()
+                continue
+
         shop_sub = (
             db.query(ShopSubscription)
             .filter(ShopSubscription.order_item_id == item.id)
             .first()
         )
-        # Fremde laufende Stripe-Abos werden nur zum Laufzeitende gekündigt,
-        # nicht sofort; die neue Stufe gilt ab Zahlungseingang.
-        _cancel_prior_active_subscriptions(
-            db,
-            user_id=target_user_id,
-            reason=f"replaced_by_order:{order.id}",
-            cancel_stripe=True,
-        )
+        if not is_gift:
+            # Eigener Tarifwechsel: vorheriges Stripe-Abo endet zum Laufzeitende,
+            # die neue Stufe gilt ab Zahlungseingang.
+            _cancel_prior_active_subscriptions(
+                db,
+                user_id=target_user_id,
+                reason=f"replaced_by_order:{order.id}",
+                cancel_stripe=True,
+            )
 
-        now = _now()
         source = (
             "gift"
             if is_gift
@@ -784,15 +934,10 @@ def on_order_paid(db: Session, order: ShopOrder) -> None:
                 else "prepaid"
             )
         )
-        interval = (
-            order.billing_interval
-            if order.billing_interval in ("month", "year")
-            else "month"
-        )
         period_end = (
             _utc(shop_sub.current_period_end)
             if shop_sub is not None and shop_sub.current_period_end
-            else _add_months(now, order.months or (12 if interval == "year" else 1))
+            else _add_months(now, months)
         )
         sub = UserPassSubscription(
             user_id=target_user_id,
@@ -841,10 +986,37 @@ def sync_from_shop_subscription(db: Session, shop_sub: ShopSubscription) -> None
         )
     if pass_sub is None:
         return
-    if pass_sub.status in ("cancelled", "expired"):
-        # Beendete oder abgeloeste Abos werden durch spaete Stripe-Ereignisse
-        # nicht wiederbelebt.
+    if pass_sub.status == "cancelled":
+        # Endgueltig gekuendigte oder abgeloeste Abos werden durch spaete
+        # Stripe-Ereignisse nicht wiederbelebt.
         return
+    if pass_sub.status == "expired":
+        # Lokal abgelaufene Abos (z. B. nach 24h- oder Kulanz-Sweep) muessen
+        # bei verspaetetem Stripe-Zahlungseingang wieder aktiv werden, sofern
+        # die neue Periode in der Zukunft liegt, nicht erstattet wurde und kein
+        # neueres aktives Abo existiert.
+        shop_end = _utc(shop_sub.current_period_end)
+        if shop_sub.status != "active" or shop_end is None or shop_end <= _now():
+            return
+        if pass_sub.order_id is not None:
+            order_status = (
+                db.query(ShopOrder.status)
+                .filter(ShopOrder.id == pass_sub.order_id)
+                .scalar()
+            )
+            if order_status == "refunded":
+                return
+        other_active = (
+            db.query(UserPassSubscription.id)
+            .filter(
+                UserPassSubscription.user_id == pass_sub.user_id,
+                UserPassSubscription.id != pass_sub.id,
+                UserPassSubscription.status.in_(("active", "past_due")),
+            )
+            .first()
+        )
+        if other_active is not None:
+            return
 
     if shop_sub.provider_reference and not pass_sub.provider_reference:
         pass_sub.provider_reference = shop_sub.provider_reference
@@ -861,6 +1033,10 @@ def sync_from_shop_subscription(db: Session, shop_sub: ShopSubscription) -> None
     if pass_sub.status == "cancelled" and old_status != "cancelled":
         pass_entitlement_service.reconcile_user_after_pass_change(
             db, pass_sub.user_id, reason="subscription_cancelled"
+        )
+    elif old_status == "expired" and pass_sub.status == "active":
+        pass_entitlement_service.reconcile_user_after_pass_change(
+            db, pass_sub.user_id, reason="subscription_reactivated"
         )
 
 

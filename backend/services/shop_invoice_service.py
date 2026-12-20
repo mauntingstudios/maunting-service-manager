@@ -292,12 +292,12 @@ def ensure_invoice_for_order(db: Session, order: ShopOrder) -> ShopInvoice | Non
     )
     if vorhanden is not None:
         return vorhanden
-    if not shop_seller_settings_service.is_complete():
+    if not shop_seller_settings_service.is_complete(db=db):
         return None
     if not _buyer_complete(order):
         return None
 
-    seller = shop_seller_settings_service.read()
+    seller = shop_seller_settings_service.read(db=db)
     small_business = bool(seller["small_business"])
     zeilen = _lines_from_order(db, order, small_business=small_business)
     return _build_and_store_invoice(
@@ -325,7 +325,7 @@ def ensure_renewal_invoice_for_stripe_invoice(
     )
     if vorhanden is not None:
         return vorhanden
-    if not shop_seller_settings_service.is_complete():
+    if not shop_seller_settings_service.is_complete(db=db):
         return None
     if not _buyer_complete(order):
         return None
@@ -338,7 +338,7 @@ def ensure_renewal_invoice_for_stripe_invoice(
     if gross_cents <= 0:
         return None
 
-    seller = shop_seller_settings_service.read()
+    seller = shop_seller_settings_service.read(db=db)
     small_business = bool(seller["small_business"])
     item0 = (
         db.query(ShopOrderItem)

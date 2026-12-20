@@ -206,8 +206,9 @@ def finalize_one_time_order_checkout(
 
     stripe_promo_id: str | None = None
     if coupon is not None:
+        is_abo = stripe_service.is_recurring_subscription_order(order)
         if (
-            coupon.max_redemptions is not None
+            (coupon.max_redemptions is not None or is_abo)
             and not coupon.stripe_promotion_code_id
             and stripe_settings_service.resolve_secret_key()
         ):

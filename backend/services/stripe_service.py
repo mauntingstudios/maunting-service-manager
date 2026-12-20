@@ -154,6 +154,16 @@ def validate_redirect_url(
     raise StripeError("Ungueltige Ruecksprung-Adresse")
 
 
+def is_recurring_subscription_order(order: ShopOrder) -> bool:
+    """Prueft, ob eine Bestellung als wiederkehrendes Stripe-Abo abgerechnet wird."""
+    billing_mode = getattr(order, "billing_mode", "subscription")
+    billing_interval = getattr(order, "billing_interval", "month")
+    return billing_mode == "subscription" and (
+        (order.months == 1 and billing_interval == "month")
+        or (order.months == 12 and billing_interval == "year")
+    )
+
+
 def create_checkout_session(
     order: ShopOrder,
     item: ShopOrderItem,
@@ -185,14 +195,10 @@ def create_checkout_session(
         f"{base}/shop/{item.game_type}?checkout=abgebrochen",
     )
 
-    # Monatliche Abos nutzen Stripe-Subscription (Renewal + Dunning); Prepaid und
-    # mehr-monatige Laufzeiten nutzen Einmalzahlung ohne Auto-Verlaengerung.
-    billing_mode = getattr(order, "billing_mode", "subscription")
+    # Monatliche und jaehrliche Abos nutzen Stripe-Subscription (Renewal + Dunning);
+    # Prepaid und mehr-monatige Laufzeiten nutzen Einmalzahlung ohne Auto-Verlaengerung.
     billing_interval = getattr(order, "billing_interval", "month")
-    abo = billing_mode == "subscription" and (
-        (order.months == 1 and billing_interval == "month")
-        or (order.months == 12 and billing_interval == "year")
-    )
+    abo = is_recurring_subscription_order(order)
     if stripe_promotion_code_id:
         unit_amount = order.gross_cents + order.coupon_discount_cents
     elif order.coupon_discount_cents > 0 and abo:

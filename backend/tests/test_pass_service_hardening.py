@@ -231,17 +231,18 @@ def test_geschenk_meldet_unbekanntes_und_deaktiviertes_ziel_gleich(
     assert str(unknown_exc.value) == str(inactive_exc.value)
 
 
-def test_geschenk_kuendigt_fremdes_stripe_abo_nur_zum_laufzeitende(
+def test_tarifwechsel_kuendigt_eigenes_stripe_abo_zum_laufzeitende_geschenk_nie(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pass_entitlement_service.ensure_default_pass_plans(db)
     plus = db.query(PassPlan).filter(PassPlan.slug == "plus").one()
+    pro = db.query(PassPlan).filter(PassPlan.slug == "pro").one()
     buyer = _make_user(db)
     target = _make_user(db)
     db.add(
         UserPassSubscription(
             user_id=target.id,
-            plan_id=plus.id,
+            plan_id=pro.id,
             status="active",
             source="stripe",
             billing_interval="month",
@@ -250,7 +251,7 @@ def test_geschenk_kuendigt_fremdes_stripe_abo_nur_zum_laufzeitende(
         )
     )
     db.commit()
-    order = _pass_order(db, buyer, target, plus.id)
+    gift_order = _pass_order(db, buyer, target, plus.id)
 
     calls: list[tuple[str, str]] = []
 
@@ -269,9 +270,24 @@ def test_geschenk_kuendigt_fremdes_stripe_abo_nur_zum_laufzeitende(
         pass_service.stripe_service, "cancel_subscription_immediately", _immediate
     )
 
-    pass_service.on_order_paid(db, order)
+    # Ein Geschenk darf ein fremdes laufendes Stripe-Abo niemals kuendigen oder abloesen.
+    pass_service.on_order_paid(db, gift_order)
     db.commit()
+    assert calls == []
+    subs = (
+        db.query(UserPassSubscription)
+        .filter(UserPassSubscription.user_id == target.id)
+        .order_by(UserPassSubscription.id.asc())
+        .all()
+    )
+    assert [(sub.source, sub.status, sub.plan_id) for sub in subs] == [
+        ("stripe", "active", pro.id),
+    ]
 
+    # Eigener Tarifwechsel desselben Nutzers kuendigt das eigene alte Stripe-Abo zum Laufzeitende.
+    self_order = _pass_order(db, target, target, plus.id)
+    pass_service.on_order_paid(db, self_order)
+    db.commit()
     assert calls == [("period", "sub_gift_old")]
     subs = (
         db.query(UserPassSubscription)
@@ -281,7 +297,7 @@ def test_geschenk_kuendigt_fremdes_stripe_abo_nur_zum_laufzeitende(
     )
     assert [(sub.source, sub.status) for sub in subs] == [
         ("stripe", "cancelled"),
-        ("gift", "active"),
+        ("prepaid", "active"),
     ]
 
 

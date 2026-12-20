@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from typing import Any
+
 from services.panel_settings_service import PanelSettingsService
 
 _LAND = re.compile(r"^[A-Z]{2}$")
@@ -50,31 +52,31 @@ class SellerSettingsError(ValueError):
     """Ungueltige Verkaeuferangabe; wird am Rand zu 422."""
 
 
-def _get(feld: str) -> str:
-    return PanelSettingsService.get(_FELDER[feld], "").strip()
+def _get(feld: str, *, db: Any = None) -> str:
+    return PanelSettingsService.get(_FELDER[feld], "", db=db).strip()
 
 
-def read() -> dict[str, object]:
-    data: dict[str, object] = {feld: _get(feld) for feld in _FELDER}
+def read(*, db: Any = None) -> dict[str, object]:
+    data: dict[str, object] = {feld: _get(feld, db=db) for feld in _FELDER}
     data["payment_terms_days"] = int(
-        PanelSettingsService.get("shop_seller_payment_terms_days", "14") or "14"
+        PanelSettingsService.get("shop_seller_payment_terms_days", "14", db=db) or "14"
     )
     data["invoice_prefix"] = str(data.get("invoice_prefix") or "RE")
     data["small_business"] = (
-        PanelSettingsService.get("shop_seller_small_business", "false") == "true"
+        PanelSettingsService.get("shop_seller_small_business", "false", db=db) == "true"
     )
     return data
 
 
-def missing_fields() -> list[str]:
-    fehlend = [feld for feld in _PFLICHT if not _get(feld)]
-    if not _get("vat_id") and not _get("tax_number"):
+def missing_fields(*, db: Any = None) -> list[str]:
+    fehlend = [feld for feld in _PFLICHT if not _get(feld, db=db)]
+    if not _get("vat_id", db=db) and not _get("tax_number", db=db):
         fehlend.append("vat_id/tax_number")
     return fehlend
 
 
-def is_complete() -> bool:
-    return not missing_fields()
+def is_complete(*, db: Any = None) -> bool:
+    return not missing_fields(db=db)
 
 
 def _clean_text(values: dict[str, object], feld: str, *, upper: bool = False) -> None:
