@@ -212,3 +212,77 @@ describe('Modulare Suche und Dateistatus', () => {
     expect(gerufen.filter((g) => g.befehl === 'download_loeschen')).toHaveLength(0)
   })
 })
+
+describe('Quell-URL, Link kopieren, Pause/Fortsetzen und ehrliche ETA', () => {
+  it('zeigt die Quell-URL und kopiert den Download-Link in die Zwischenablage', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    melde(1, 'fertig', 'C:\\Downloads\\datei.zip')
+    render(<DownloadsPanel />)
+    const zeile = screen.getByText('datei.zip').closest('li')!
+    expect(within(zeile).getByText('https://example.com/datei.zip')).toBeInTheDocument()
+
+    fireEvent.click(within(zeile).getByRole('button', { name: 'Download-Link von datei.zip kopieren' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('https://example.com/datei.zip'))
+  })
+
+  it('pausiert laufende Downloads und setzt pausierte fort', async () => {
+    melde(1, 'start', 'gross.iso')
+    render(<DownloadsPanel />)
+    const zeile = screen.getByText('gross.iso').closest('li')!
+    fireEvent.click(within(zeile).getByRole('button', { name: 'gross.iso pausieren' }))
+    await waitFor(() => {
+      expect(gerufen).toContainEqual({ befehl: 'download_pausieren', args: { nr: 1 } })
+    })
+
+    useDownloadsStore.getState().ereignis({
+      art: 'download',
+      id: 'tab-a',
+      nr: 1,
+      stand: 'pausiert',
+      url: 'https://example.com/datei.zip',
+      datei: 'gross.iso',
+    })
+    await waitFor(() => {
+      expect(within(zeile).getByRole('button', { name: 'gross.iso fortsetzen' })).toBeInTheDocument()
+    })
+    fireEvent.click(within(zeile).getByRole('button', { name: 'gross.iso fortsetzen' }))
+    await waitFor(() => {
+      expect(gerufen).toContainEqual({ befehl: 'download_fortsetzen', args: { nr: 1 } })
+    })
+  })
+
+  it('zeigt bei extrem hoher Restzeit (> 7 Tage) einen ehrlichen Hinweis statt 100+ Stunden', () => {
+    melde(1, 'start', 'riesig.iso')
+    useDownloadsStore.getState().ereignis({
+      art: 'download_fortschritt',
+      id: 'tab-a',
+      nr: 1,
+      empfangen: 1024,
+      gesamt: 400 * 1024 * 1024,
+      bytes_pro_sekunde: 100,
+      rest_sekunden: 8 * 86400,
+      ohne_daten_sekunden: 0,
+    })
+    render(<DownloadsPanel />)
+    const zeile = screen.getByText('riesig.iso').closest('li')!
+    expect(within(zeile).getByText(/sehr langsam/)).toBeInTheDocument()
+    expect(within(zeile).queryByText(/ca\./)).toBeNull()
+  })
+
+  it('speichert das optionale Tempolimit in den Einstellungen', async () => {
+    render(<Downloads />)
+    const input = screen.getByLabelText('Tempolimit')
+    fireEvent.change(input, { target: { value: '2048' } })
+    fireEvent.blur(input)
+    await waitFor(() =>
+      expect(gerufen.find((g) => g.befehl === 'konfig_aendern')?.args).toEqual({
+        felder: { download_limit_kbs: 2048 },
+      }),
+    )
+  })
+})

@@ -375,6 +375,8 @@ pub fn run() {
             schild::schutz_dienst::schutz_abbrechen,
             schild::schutz_dienst::schutz_bestaetigen,
             tabs::download_abbrechen,
+            tabs::download_pausieren,
+            tabs::download_fortsetzen,
             downloads::download_zeigen,
             downloads::download_ordner,
             downloads::download_oeffnen,

@@ -34,6 +34,10 @@ pub struct Konfig {
     pub download_ordner: Option<String>,
     /// Vor jedem Download fragen, wohin die Datei soll.
     pub download_fragen: bool,
+    /// Optionales Download-Tempolimit in KB/s (0 = unbegrenzt).
+    pub download_limit_kbs: u64,
+    /// Maximale parallele Segmente pro Download (1–8, Vorgabe 4).
+    pub download_segmente: u8,
     /// Cookies, Cache und Website-Daten beim Schließen löschen.
     pub vergessen_beim_schliessen: bool,
     /// Hardwarebeschleunigung (GPU) für Webseiten und Oberfläche nutzen.
@@ -53,6 +57,8 @@ impl Default for Konfig {
             schild_ausnahmen: Vec::new(),
             download_ordner: None,
             download_fragen: false,
+            download_limit_kbs: 0,
+            download_segmente: 4,
             vergessen_beim_schliessen: false,
             hardwarebeschleunigung: true,
             audio_ducking_aktiv: true,
@@ -84,6 +90,7 @@ fn pfad(app: &AppHandle) -> Result<PathBuf, String> {
 pub(crate) fn aus_wert(roh: &serde_json::Value) -> Konfig {
     let mut konfig: Konfig = serde_json::from_value(roh.clone()).unwrap_or_default();
     konfig.audio_ducking_prozent = audio_ducking::prozent_klemmen(konfig.audio_ducking_prozent);
+    konfig.download_segmente = konfig.download_segmente.clamp(1, crate::downloads::manager::SEGMENTE_MAX);
     konfig
 }
 
@@ -192,6 +199,7 @@ pub fn felder_einmischen(basis: &Konfig, felder: serde_json::Value) -> Result<Ko
     konfig.schild_ausnahmen.sort();
     konfig.schild_ausnahmen.dedup();
     konfig.audio_ducking_prozent = audio_ducking::prozent_klemmen(konfig.audio_ducking_prozent);
+    konfig.download_segmente = konfig.download_segmente.clamp(1, crate::downloads::manager::SEGMENTE_MAX);
     Ok(konfig)
 }
 

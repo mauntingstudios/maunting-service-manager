@@ -22,6 +22,7 @@ use crate::konfig::KonfigZustand;
 pub mod pruefung;
 pub mod quarantaene;
 pub mod historie;
+pub mod manager;
 
 /// Dateien, die in dieser Sitzung fertig wurden; nur sie und der
 /// Download-Ordner lassen sich im Explorer zeigen.

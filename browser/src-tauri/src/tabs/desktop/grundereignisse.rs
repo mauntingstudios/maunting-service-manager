@@ -278,8 +278,10 @@ pub(super) unsafe fn anbinden(app: &AppHandle, id: &str, core: &ICoreWebView2) -
                         }
                     }
                     Weg::Laden => {
-                        super::herunterladen::vorab_starten(&app, &id, &url);
-                        melden(&app, TabEreignis::Laedt { id: id.clone(), url });
+                        let ist_dl = super::herunterladen::vorab_starten(&app, &id, &url);
+                        if !ist_dl {
+                            melden(&app, TabEreignis::Laedt { id: id.clone(), url });
+                        }
                         Ok(())
                     }
                 }
@@ -300,7 +302,8 @@ pub(super) unsafe fn anbinden(app: &AppHandle, id: &str, core: &ICoreWebView2) -
                     }
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                     if args.WebErrorStatus(&mut status).is_ok() {
-                        abgebrochen = status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+                        abgebrochen = status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                            || status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED;
                     }
                 }
                 super::herunterladen::vorab_beenden(&app, &id, erfolg, abgebrochen);

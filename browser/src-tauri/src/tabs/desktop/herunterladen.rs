@@ -11,9 +11,9 @@
 //! `OFFEN`, weil WebView2-Objekte den UI-Faden nicht verlassen dürfen.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::path::PathBuf;
 
 use tauri::{AppHandle, Manager};
@@ -26,11 +26,13 @@ use webview2_com::{
 use windows::core::{Interface, HSTRING};
 
 use super::webview2::text;
-use crate::downloads::{self, pruefung, quarantaene};
+use crate::downloads::manager::RatenMesser;
+use crate::downloads::{self, manager, pruefung, quarantaene};
+use crate::konfig::KonfigZustand;
 use crate::tabs::{melden, DownloadStand, TabEreignis};
 
 /// Höchstens so viele Downloads je Tab zugleich, wartende Speicherdialoge mitgezählt.
-const JE_TAB: usize = 3;
+const JE_TAB: usize = 10;
 /// So viel bleibt auf dem Laufwerk der Quarantäne mindestens frei.
 const RESERVE: u64 = 512 << 20;
 /// Der freie Platz wird alle so viele Bytes neu gemessen, nicht bei jedem Ereignis.
@@ -143,6 +145,31 @@ thread_local! {
     static VERBORGEN: RefCell<HashMap<String, Vec<ICoreWebView2Controller>>> = RefCell::new(HashMap::new());
     /// Downloads, deren Abbruch der Nutzer angestoßen hat (`abbrechen`).
     static NUTZER_ABBRUCH: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    /// Downloads, die nahtlos an den segmentierten Manager übergeben wurden;
+    /// das Abbruch-Ereignis des abgelösten WebView2-Vorgangs wird unterdrückt.
+    static UEBERNOMMEN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    /// Zeitpunkt des letzten Download-Starts je Tab (für `ist_download_navigation`).
+    static LETZTER_DOWNLOAD: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
+}
+
+/// Wahr, wenn für diesen Tab gerade ein Download vorgemerkt ist oder erst vor
+/// wenigen Sekunden gestartet wurde. Unterdrückt falsche „Verbindung fehlgeschlagen“-
+/// Fehlerseiten während WebView2 eine Navigation in einen Download umschaltet.
+pub(super) fn ist_download_navigation(tab: &str) -> bool {
+    if VORAB.with(|v| v.borrow().contains_key(tab)) {
+        return true;
+    }
+    LETZTER_DOWNLOAD.with(|l| {
+        l.borrow()
+            .get(tab)
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+    })
+}
+
+fn markiere_download_navigation(tab: &str) {
+    LETZTER_DOWNLOAD.with(|l| {
+        l.borrow_mut().insert(tab.to_string(), Instant::now());
+    });
 }
 
 fn anzahl(tab: &str) -> usize {
@@ -167,6 +194,8 @@ pub(super) fn verwerfen() {
     VORGAENGE.with(|v| v.borrow_mut().clear());
     VERBORGEN.with(|v| v.borrow_mut().clear());
     NUTZER_ABBRUCH.with(|n| n.borrow_mut().clear());
+    UEBERNOMMEN.with(|u| u.borrow_mut().clear());
+    LETZTER_DOWNLOAD.with(|l| l.borrow_mut().clear());
 }
 
 /// UI-Faden beim Beenden der App: schließt auch alle versteckten Download-Controller,
@@ -184,34 +213,29 @@ pub(super) unsafe fn alle_schliessen() {
 
 /// Registriert einen offensichtlichen Dateidownload bereits bei `NavigationStarting`,
 /// damit langsame Server (25+ s TTFB bis zu den HTTP-Antwortheadern) sofort sichtbares
-/// Download-Feedback liefern.
-pub(super) fn vorab_starten(app: &AppHandle, tab: &str, url: &str) {
-    if downloads::fragen(app) || !ist_direkter_download_pfad(url) {
-        return;
+/// Download-Feedback liefern. Gibt `true` zurück, wenn die URL als direkter Download
+/// erkannt wurde (dann bleibt `tab.url` auf der Webseite, damit Neuladen sie nicht
+/// erneut als Download anstößt).
+pub(super) fn vorab_starten(app: &AppHandle, tab: &str, url: &str) -> bool {
+    if !ist_direkter_download_pfad(url) {
+        return false;
+    }
+    markiere_download_navigation(tab);
+    if downloads::fragen(app) {
+        return true;
     }
     let schon_gleich = VORAB.with(|v| v.borrow().get(tab).is_some_and(|e| e.url == url));
     if schon_gleich {
-        return;
-    }
-    let vorher = VORAB.with(|v| v.borrow_mut().remove(tab));
-    if let Some(alt) = vorher {
-        melden(
-            app,
-            TabEreignis::Download {
-                id: tab.to_string(),
-                nr: alt.nr,
-                stand: DownloadStand::Abgebrochen,
-                url: alt.url,
-                datei: Some(alt.name),
-            },
-        );
+        return true;
     }
     if zu_viele(tab) {
-        return;
+        return true;
     }
     let nr = downloads::naechste_nr();
     let name = dateiname_aus_url(url).unwrap_or_else(|| "download".to_string());
     let eintrag = Vorab { nr, url: url.to_string(), name: name.clone() };
+    // Ein bestehender Vorab-Eintrag wird NICHT als abgebrochen gemeldet, nur
+    // weil der Nutzer auf der Seite weiterklickt.
     VORAB.with(|v| v.borrow_mut().insert(tab.to_string(), eintrag));
     melden(
         app,
@@ -223,6 +247,7 @@ pub(super) fn vorab_starten(app: &AppHandle, tab: &str, url: &str) {
             datei: Some(name),
         },
     );
+    true
 }
 
 /// Bereinigt eine Vorab-Vormerkung bei `NavigationCompleted`, falls `DownloadStarting`
@@ -230,13 +255,13 @@ pub(super) fn vorab_starten(app: &AppHandle, tab: &str, url: &str) {
 pub(super) fn vorab_beenden(app: &AppHandle, tab: &str, erfolg: bool, abgebrochen: bool) {
     let Some(eintrag) = VORAB.with(|v| v.borrow().get(tab).cloned()) else { return };
     if !erfolg && abgebrochen {
-        // WebView2 meldet `OPERATION_CANCELED` beim Umschalten einer Navigation auf
-        // einen Download mitunter einen Tick vor `DownloadStarting`. Erst nach
-        // kurzer Karenzzeit endgültig als abgebrochen werten, falls `DownloadStarting`
-        // den Eintrag bis dahin nicht übernommen hat.
+        // WebView2 meldet `OPERATION_CANCELED` oder `CONNECTION_ABORTED` beim
+        // Umschalten einer Navigation auf einen Download oft vor `DownloadStarting`.
+        // Karenzzeit 3 s statt 500 ms, damit langsame Server nicht vorschnell
+        // als abgebrochen gelten.
         let (app2, tab2, nr) = (app.clone(), tab.to_string(), eintrag.nr);
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(3000));
             let app_ui = app2.clone();
             let _ = app2.run_on_main_thread(move || {
                 let noch_offen = VORAB.with(|v| {
@@ -396,6 +421,7 @@ pub(super) unsafe fn anbinden(app: &AppHandle, id: &str, core: &ICoreWebView2, p
             let url = text(|p| vorgang.Uri(p));
             let vorschlag = PathBuf::from(text(|p| args.ResultFilePath(p)));
             let vorab = VORAB.with(|v| v.borrow_mut().remove(&id));
+            markiere_download_navigation(&id);
             let lauf = Lauf {
                 tab: id.clone(),
                 privat,
@@ -522,65 +548,25 @@ fn interrupt_stand(voll: bool, nutzerabbruch: bool, grund: COREWEBVIEW2_DOWNLOAD
 
 /// Höchstens so viele Millisekunden zwischen zwei Fortschrittsmeldungen.
 const MELDEN_ALLE_MS: u128 = 250;
-/// Probenfenster für die Raten-Glättung.
-const PROBEN_FENSTER_S: f64 = 3.0;
-const PROBEN_MAX: usize = 24;
 
-/// Glättung und Takt eines laufenden Downloads. Nur auf dem UI-Faden.
+/// Glättung und Takt eines laufenden Downloads. Nutzt `manager::RatenMesser`
+/// (10-s-Fenster gegen springende ETA-Werte). Nur auf dem UI-Faden.
 struct Fort {
     app: AppHandle,
     tab: String,
     nr: u64,
-    letzte_meldung: Cell<Option<Instant>>,
-    letzte_bytes: Cell<i64>,
-    letzte_bytes_zeit: Cell<Instant>,
-    proben: RefCell<VecDeque<(Instant, i64)>>,
+    messer: RefCell<RatenMesser>,
 }
 
 impl Fort {
-    /// Automatischer Neustart mit sinkender Bytezahl: alte Proben wären eine
-    /// falsche Rate und eine falsche ETA.
-    fn neustart(&self, jetzt: Instant) {
-        self.proben.borrow_mut().clear();
-        self.letzte_bytes_zeit.set(jetzt);
-    }
-
-    /// Eine neue Messung; meldet gedrosselt `DownloadFortschritt` auf nativen
-    /// Byte-Samples und monotoner Zeit. Ohne neue Bytes sinkt die Rate auf
-    /// `None`, statt eine alte positive Geschwindigkeit weiter anzuzeigen.
+    /// Eine neue Messung; meldet gedrosselt `DownloadFortschritt`.
     fn probe(&self, empfangen: i64, gesamt_roh: i64) {
-        let jetzt = Instant::now();
-        let davor = self.letzte_bytes.get();
-        if empfangen < davor {
-            self.neustart(jetzt);
-        } else if empfangen > davor {
-            self.letzte_bytes_zeit.set(jetzt);
-        }
-        self.letzte_bytes.set(empfangen);
-        {
-            let mut proben = self.proben.borrow_mut();
-            proben.push_back((jetzt, empfangen));
-            while proben.len() > PROBEN_MAX {
-                proben.pop_front();
-            }
-            while proben.len() >= 2
-                && jetzt.duration_since(proben[0].0).as_secs_f64() > PROBEN_FENSTER_S
-            {
-                proben.pop_front();
-            }
-        }
-        if !drossel_frei(self.letzte_meldung.get(), jetzt) {
-            return;
-        }
-        self.letzte_meldung.set(Some(jetzt));
         let gesamt = gesamt_optisch(gesamt_roh);
-        let fenster: Vec<(f64, i64)> = {
-            let proben = self.proben.borrow();
-            let null = proben.front().map(|p| p.0).unwrap_or(jetzt);
-            proben.iter().map(|(t, b)| (t.duration_since(null).as_secs_f64(), *b)).collect()
+        let Some((rate, rest, ohne_daten)) =
+            self.messer.borrow_mut().messen(Instant::now(), empfangen, gesamt, false)
+        else {
+            return;
         };
-        let rate = rate_pro_sekunde(&fenster);
-        let rest = gesamt.and_then(|g| rest_sekunden(g.saturating_sub(empfangen.max(0) as u64), rate));
         melden(
             &self.app,
             TabEreignis::DownloadFortschritt {
@@ -590,10 +576,71 @@ impl Fort {
                 gesamt: gesamt.map(|g| g as i64),
                 bytes_pro_sekunde: rate,
                 rest_sekunden: rest,
-                ohne_daten_sekunden: jetzt.duration_since(self.letzte_bytes_zeit.get()).as_secs(),
+                ohne_daten_sekunden: ohne_daten,
             },
         );
     }
+}
+
+/// Pausiert einen laufenden Download (Manager-Job oder nativer WebView2-Vorgang).
+pub(super) fn pausieren(app: &AppHandle, nr: u64) -> bool {
+    if manager::pausieren(nr) {
+        return true;
+    }
+    let vorgang = VORGAENGE.with(|v| v.borrow().get(&nr).cloned());
+    if let Some(vorgang) = vorgang {
+        let ok = unsafe { vorgang.Pause().is_ok() };
+        if ok {
+            let url = unsafe { text(|p| vorgang.Uri(p)) };
+            let datei = unsafe { text(|p| vorgang.ResultFilePath(p)) };
+            let name = PathBuf::from(&datei)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            melden(
+                app,
+                TabEreignis::Download {
+                    id: String::new(),
+                    nr,
+                    stand: DownloadStand::Pausiert,
+                    url,
+                    datei: name,
+                },
+            );
+        }
+        return ok;
+    }
+    false
+}
+
+/// Setzt einen pausierten Download fort (Manager-Job oder nativer WebView2-Vorgang).
+pub(super) fn fortsetzen(app: &AppHandle, nr: u64) -> bool {
+    if manager::fortsetzen(nr) {
+        return true;
+    }
+    let vorgang = VORGAENGE.with(|v| v.borrow().get(&nr).cloned());
+    if let Some(vorgang) = vorgang {
+        let mut kann = windows::core::BOOL::default();
+        let ok = unsafe { vorgang.CanResume(&mut kann).is_ok() && kann.as_bool() && vorgang.Resume().is_ok() };
+        if ok {
+            let url = unsafe { text(|p| vorgang.Uri(p)) };
+            let datei = unsafe { text(|p| vorgang.ResultFilePath(p)) };
+            let name = PathBuf::from(&datei)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            melden(
+                app,
+                TabEreignis::Download {
+                    id: String::new(),
+                    nr,
+                    stand: DownloadStand::Start,
+                    url,
+                    datei: name,
+                },
+            );
+        }
+        return ok;
+    }
+    false
 }
 
 /// Bricht einen laufenden Download ab. Nur auf dem UI-Faden. Gibt an, ob ein
@@ -601,6 +648,9 @@ impl Fort {
 /// der `StateChanged`-Rückruf als `Abgebrochen`, Teilreste räumt er weg und
 /// Quotas gibt er frei.
 pub(super) fn abbrechen(app: &AppHandle, nr: u64) -> bool {
+    if manager::abbrechen(nr) {
+        return true;
+    }
     let vorgang = VORGAENGE.with(|v| v.borrow().get(&nr).cloned());
     if let Some(vorgang) = vorgang {
         NUTZER_ABBRUCH.with(|a| a.borrow_mut().insert(nr));
@@ -670,8 +720,12 @@ fn beenden(
         std::thread::spawn(move || nach_dem_laden(&app, lauf, platz));
         return;
     }
+    let uebernommen = UEBERNOMMEN.with(|u| u.borrow_mut().remove(&lauf.nr));
     let nutzerabbruch = NUTZER_ABBRUCH.with(|a| a.borrow_mut().remove(&lauf.nr));
     quarantaene::wegraeumen(platz);
+    if uebernommen {
+        return;
+    }
     lauf.melden(app, interrupt_stand(voll.get(), nutzerabbruch, grund), Some(lauf.name.clone()));
 }
 
@@ -699,12 +753,48 @@ unsafe fn starten(app: &AppHandle, args: &ICoreWebView2DownloadStartingEventArgs
         app: app.clone(),
         tab: lauf.tab.clone(),
         nr: lauf.nr,
-        letzte_meldung: Cell::new(None),
-        letzte_bytes: Cell::new(0),
-        letzte_bytes_zeit: Cell::new(start),
-        proben: RefCell::new(VecDeque::new()),
+        messer: RefCell::new(RatenMesser::neu(start)),
     });
     VORGAENGE.with(|v| v.borrow_mut().insert(lauf.nr, vorgang.clone()));
+    // Wenn der Server `Accept-Ranges: bytes` liefert und die Datei groß genug ist,
+    // übernimmt der segmentierte Download-Manager die Übertragung parallel.
+    // Schlägt die Vorprüfung fehl (z. B. Cookies/401/403/kein Range), läuft
+    // WebView2 ungestört weiter.
+    {
+        let (app_m, lauf_m) = (app.clone(), lauf.clone());
+        let max_seg = app.state::<KonfigZustand>().0.lock().unwrap().download_segmente;
+        let limit_kbs = app.state::<KonfigZustand>().0.lock().unwrap().download_limit_kbs;
+        if max_seg > 1 && (lauf_m.url.starts_with("https://") || lauf_m.url.starts_with("http://")) {
+            tauri::async_runtime::spawn(async move {
+                let Some(probe) = manager::sondieren(&lauf_m.url).await else { return };
+                let app_ui = app_m.clone();
+                let _ = app_m.run_on_main_thread(move || {
+                    let Some(wv_vorgang) = VORGAENGE.with(|v| v.borrow().get(&lauf_m.nr).cloned()) else {
+                        return;
+                    };
+                    let started = manager::starten(
+                        app_ui.clone(),
+                        lauf_m.tab.clone(),
+                        lauf_m.privat,
+                        lauf_m.nr,
+                        probe.url,
+                        lauf_m.name.clone(),
+                        lauf_m.gewaehlt.clone(),
+                        probe.gesamt,
+                        probe.accept_ranges,
+                        max_seg,
+                        limit_kbs,
+                    );
+                    if started.is_ok() {
+                        UEBERNOMMEN.with(|u| u.borrow_mut().insert(lauf_m.nr));
+                        unsafe {
+                            let _ = wv_vorgang.Cancel();
+                        }
+                    }
+                });
+            });
+        }
+    }
     let mut token = 0i64;
     {
         let (platz, voll, fertig, fort) = (platz.clone(), voll.clone(), fertig.clone(), fort.clone());
@@ -936,7 +1026,7 @@ mod tests {
         assert!(!zu_viele("tab-anderer"));
         zaehlen(tab, false);
         assert!(!zu_viele(tab));
-        for _ in 0..5 {
+        for _ in 0..(JE_TAB + 2) {
             zaehlen(tab, false);
         }
         assert!(LAUFEND.with(|l| !l.borrow().contains_key(tab)));
@@ -958,5 +1048,16 @@ mod tests {
         assert!(!ist_direkter_download_pfad("https://example.com/seite.html"));
         assert!(!ist_direkter_download_pfad("https://example.com/dokument.pdf"));
         assert!(!ist_direkter_download_pfad("file:///C:/Temp/archiv.zip"));
+    }
+
+    #[test]
+    fn erkennt_download_navigation_fuer_fehlerseiten_unterdrueckung() {
+        let tab = "tab-dl-nav-check";
+        let fremd = "tab-ohne-dl-check";
+        assert!(!ist_download_navigation(tab));
+        assert!(!ist_download_navigation(fremd));
+        markiere_download_navigation(tab);
+        assert!(ist_download_navigation(tab));
+        assert!(!ist_download_navigation(fremd));
     }
 }

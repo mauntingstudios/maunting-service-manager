@@ -6,7 +6,10 @@
  * - Echte Fortschrittsanzeige mit Rate und ETA bei laufenden Downloads
  * - Barrierefreie Aktions-Schaltflächen (Öffnen, Im Ordner zeigen, Löschen/Entfernen)
  */
+import { useState } from 'react'
 import {
+  Check,
+  Copy,
   ExternalLink,
   File,
   FileArchive,
@@ -16,6 +19,8 @@ import {
   FolderOpen,
   Image,
   Loader2,
+  Pause,
+  Play,
   ShieldAlert,
   Trash2,
   X,
@@ -36,6 +41,8 @@ interface DownloadEintragZeileProps {
   onOeffnen: (datei: string) => void
   onZeigen: (datei: string) => void
   onAbbrechen: (nr: number) => void
+  onPausieren?: (nr: number) => void
+  onFortsetzen?: (nr: number) => void
   onLoeschen: (download: Download) => void
   onEntfernen: (download: Download) => void
 }
@@ -95,14 +102,36 @@ export function DownloadEintragZeile({
   onOeffnen,
   onZeigen,
   onAbbrechen,
+  onPausieren,
+  onFortsetzen,
   onLoeschen,
   onEntfernen,
 }: DownloadEintragZeileProps) {
   const { t } = useTranslation()
+  const [kopiert, setKopiert] = useState(false)
   const name = dateiname(d.datei, d.url)
   const aktiv = d.stand === 'start' || d.stand === 'pruefung'
+  const pausiert = d.stand === 'pausiert'
   const fehlt = d.existiert === false
   const istFertig = d.stand === 'fertig' && !!d.datei && !fehlt
+  const hatKopierLink = /^https?:\/\//i.test(d.url)
+
+  const linkKopieren = async () => {
+    try {
+      await navigator.clipboard.writeText(d.url)
+    } catch {
+      const feld = document.createElement('textarea')
+      feld.value = d.url
+      feld.style.position = 'fixed'
+      feld.style.opacity = '0'
+      document.body.appendChild(feld)
+      feld.select()
+      document.execCommand('copy')
+      feld.remove()
+    }
+    setKopiert(true)
+    window.setTimeout(() => setKopiert(false), 1800)
+  }
 
   const anteil =
     d.empfangen != null && d.gesamt != null && d.gesamt > 0
@@ -120,11 +149,15 @@ export function DownloadEintragZeile({
         : t('browser.downloads.nurEmpfangen', { empfangen: bytesText(d.empfangen) }),
     )
   }
-  if (d.bytesProSekunde != null) {
+  if (!pausiert && d.bytesProSekunde != null) {
     details.push(t('browser.downloads.rate', { rate: bytesText(Math.round(d.bytesProSekunde)) }))
   }
-  if (d.restSekunden != null) {
-    details.push(t('browser.downloads.eta', { zeit: dauerText(d.restSekunden) }))
+  if (!pausiert && d.restSekunden != null) {
+    if (d.restSekunden > 7 * 86400) {
+      details.push(t('browser.downloads.sehrLangsam'))
+    } else {
+      details.push(t('browser.downloads.eta', { zeit: dauerText(d.restSekunden) }))
+    }
   }
 
   const quelle = herkunft(d.url)
@@ -134,6 +167,8 @@ export function DownloadEintragZeile({
     <li className="flex items-center gap-3 rounded-md px-2 py-2 hover:bg-surface-container-high transition-colors">
       {aktiv ? (
         <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
+      ) : pausiert ? (
+        <Pause className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
       ) : d.stand === 'fertig' ? (
         fehlt ? (
           <FileX className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
@@ -178,7 +213,16 @@ export function DownloadEintragZeile({
           )}
         </span>
 
-        {aktiv && (details.length > 0 || anteil != null) && (
+        {hatKopierLink && (
+          <span
+            className="block truncate text-label-sm text-on-surface-variant/80"
+            data-testid={`download-quelle-${d.nr}`}
+          >
+            {d.url}
+          </span>
+        )}
+
+        {(aktiv || pausiert) && (details.length > 0 || anteil != null) && (
           <span className="mt-1 block">
             <ProgressBar
               value={anteil}
@@ -199,6 +243,23 @@ export function DownloadEintragZeile({
       </span>
 
       <div className="flex items-center gap-1 shrink-0">
+        {hatKopierLink && (
+          <Kurzinfo text={t(kopiert ? 'browser.downloads.linkKopiert' : 'browser.downloads.linkKopieren')} seite="ende">
+            <button
+              type="button"
+              onClick={() => void linkKopieren()}
+              aria-label={t('browser.downloads.linkKopierenName', { name })}
+              className="flex h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface"
+            >
+              {kopiert ? (
+                <Check className="h-4 w-4 text-status-success" aria-hidden="true" />
+              ) : (
+                <Copy className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </Kurzinfo>
+        )}
+
         {istFertig && (
           <>
             <Kurzinfo text={t('browser.downloads.oeffnen')} seite="ende">
@@ -224,7 +285,33 @@ export function DownloadEintragZeile({
           </>
         )}
 
-        {aktiv ? (
+        {d.stand === 'start' && !istAndroid && onPausieren && (
+          <Kurzinfo text={t('browser.downloads.pausieren')} seite="ende">
+            <button
+              type="button"
+              onClick={() => onPausieren(d.nr)}
+              aria-label={t('browser.downloads.pausierenName', { name })}
+              className="flex h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface"
+            >
+              <Pause className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </Kurzinfo>
+        )}
+
+        {pausiert && !istAndroid && onFortsetzen && (
+          <Kurzinfo text={t('browser.downloads.fortsetzen')} seite="ende">
+            <button
+              type="button"
+              onClick={() => onFortsetzen(d.nr)}
+              aria-label={t('browser.downloads.fortsetzenName', { name })}
+              className="flex h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-highest hover:text-primary"
+            >
+              <Play className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </Kurzinfo>
+        )}
+
+        {aktiv || pausiert ? (
           <Kurzinfo text={t('browser.downloads.abbrechen')} seite="ende">
             <button
               type="button"

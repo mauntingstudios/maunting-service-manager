@@ -61,7 +61,7 @@ function nacheinander<T = void>(befehl: string, args?: Record<string, unknown>):
 export const SCHUTZ_NICHT_BEREIT = 'schutz'
 
 /** `pruefung`: geladen, der Virenschutz prüft; `blockiert`: er hat die Datei abgelehnt, sie ist gelöscht. */
-export type DownloadStand = 'start' | 'pruefung' | 'fertig' | 'blockiert' | 'fehler' | 'speicher' | 'abgebrochen'
+export type DownloadStand = 'start' | 'pausiert' | 'pruefung' | 'fertig' | 'blockiert' | 'fehler' | 'speicher' | 'abgebrochen'
 
 /** Was Rust aus einem Tab meldet (`TabEreignis` in `tabs/mod.rs`). */
 export type TabEreignis =
@@ -251,6 +251,10 @@ export const nativ = {
   kurzinfo: (blase: Record<string, unknown> | null) => rufen('kurzinfo', { blase }),
   /** Bricht einen laufenden Download ab; wahr, wenn der Abbruch angestoßen wurde. */
   downloadAbbrechen: (nr: number) => rufen<boolean>('download_abbrechen', { nr }),
+  /** Pausiert einen laufenden Download. */
+  downloadPausieren: (nr: number) => rufen<boolean>('download_pausieren', { nr }),
+  /** Setzt einen pausierten Download fort. */
+  downloadFortsetzen: (nr: number) => rufen<boolean>('download_fortsetzen', { nr }),
   downloadZeigen: (pfad: string) => rufen('download_zeigen', { pfad }),
   downloadOeffnen: (pfad: string) => rufen('download_oeffnen', { pfad }),
   downloadLoeschen: (pfad?: string | null) => rufen('download_loeschen', { pfad: pfad ?? null }),
@@ -452,6 +456,8 @@ export interface BrowserKonfig {
   schild_ausnahmen: string[]
   download_ordner: string | null
   download_fragen: boolean
+  download_limit_kbs?: number
+  download_segmente?: number
   vergessen_beim_schliessen: boolean
   hardwarebeschleunigung?: boolean
   audio_ducking_aktiv?: boolean
