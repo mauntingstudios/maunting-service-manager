@@ -1696,15 +1696,17 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
 
 
 def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
-    """20261220_01: shop_entitlements.slots_applied laesst sich ab- und aufbauen."""
+    """20261220_01: Spalte mit Bestands-Backfill, idempotent ab- und aufbaubar."""
     from pathlib import Path
 
     from alembic import command
-    from sqlalchemy import create_engine, inspect
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.orm import Session
 
     import models  # noqa: F401
     from config import settings
     from database import Base
+    from models import Server, ShopAddon, ShopOrder, ShopOrderItem, User
 
     db_url = pg_wegwerf("shop-slots-applied")
     vorher = settings.database_url
@@ -1714,6 +1716,159 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
     try:
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
+        command.downgrade(config, "20261219_02")
+        assert "slots_applied" not in {
+            c["name"] for c in inspect(engine).get_columns("shop_entitlements")
+        }
+
+        with Session(engine) as session:
+            user = User(username="slot-mig", password_hash="x", is_active=True)
+            aktiv = Server(
+                name="mig-aktiv",
+                game_type="palworld",
+                install_dir="/tmp/mig-aktiv",
+                status="stopped",
+            )
+            pausiert = Server(
+                name="mig-pausiert",
+                game_type="palworld",
+                install_dir="/tmp/mig-pausiert",
+                status="stopped",
+            )
+            session.add_all([user, aktiv, pausiert])
+            session.flush()
+            addon = ShopAddon(
+                slug="mig-slots",
+                name="+5 Slots",
+                category="slots",
+                scope="server",
+                price_cents=199,
+                currency="EUR",
+                billing_interval="month",
+                tax_rate_percent=19,
+                extra_slots=5,
+                active=True,
+            )
+            order = ShopOrder(
+                number="ORD-MIG-SLOTS",
+                user_id=user.id,
+                status="paid",
+                months=1,
+                net_cents=100,
+                tax_cents=19,
+                gross_cents=119,
+            )
+            session.add_all([addon, order])
+            session.flush()
+            items = []
+            for index in range(4):
+                item = ShopOrderItem(
+                    order_id=order.id,
+                    kind="addon" if index < 3 else "plan",
+                    game_type="addon:slots" if index < 3 else "palworld",
+                    addon_id=addon.id if index < 3 else None,
+                    name="Migration",
+                    quantity=1,
+                    unit_price_cents=119,
+                    tax_rate_percent=19,
+                    net_cents=100,
+                    tax_cents=19,
+                    gross_cents=119,
+                    slots=5 if index < 3 else 10,
+                )
+                session.add(item)
+                items.append(item)
+            session.flush()
+            ids = {
+                "user": user.id,
+                "order": order.id,
+                "addon": addon.id,
+                "aktiv": aktiv.id,
+                "pausiert": pausiert.id,
+                "items": [item.id for item in items],
+            }
+            session.commit()
+
+        with engine.begin() as conn:
+            for ent_id, kind, addon_id, server_id, status, paused, slots in (
+                (9001, "addon", ids["addon"], ids["aktiv"], "active", False, 5),
+                (9002, "addon", ids["addon"], ids["pausiert"], "active", False, 5),
+                (9003, "addon", ids["addon"], ids["aktiv"], "revoked", False, 5),
+                (9004, "server", None, ids["pausiert"], "active", True, 10),
+            ):
+                conn.execute(
+                    text(
+                        "INSERT INTO shop_entitlements "
+                        "(id, user_id, order_id, order_item_id, kind, label, addon_id, "
+                        " server_id, slots, status, provisioning_status, created_at, paused_at) "
+                        "VALUES (:id, :user_id, :order_id, :item_id, :kind, 'Migration', "
+                        " :addon_id, :server_id, :slots, :status, 'ready', now(), "
+                        " CASE WHEN :paused THEN now() ELSE NULL END)"
+                    ),
+                    {
+                        "id": ent_id,
+                        "user_id": ids["user"],
+                        "order_id": ids["order"],
+                        "item_id": ids["items"][min(ent_id - 9001, 3)],
+                        "kind": kind,
+                        "addon_id": addon_id,
+                        "server_id": server_id,
+                        "slots": slots,
+                        "status": status,
+                        "paused": paused,
+                    },
+                )
+
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            werte = dict(
+                conn.execute(
+                    text(
+                        "SELECT id, slots_applied FROM shop_entitlements "
+                        "WHERE id BETWEEN 9001 AND 9004"
+                    )
+                ).all()
+            )
+        assert werte == {9001: 5, 9002: 0, 9003: 0, 9004: 0}
+
+        # Zweiter Lauf mit bereits vorhandener Spalte: kein Fehler, nur NULL
+        # wird befuellt, ein gesetzter Wert bleibt unangetastet.
+        command.downgrade(config, "20261219_02")
+        assert "slots_applied" not in {
+            c["name"] for c in inspect(engine).get_columns("shop_entitlements")
+        }
+        with engine.begin() as conn:
+            conn.execute(
+                text("ALTER TABLE shop_entitlements ADD COLUMN slots_applied INTEGER")
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO shop_entitlements "
+                    "(id, user_id, order_id, order_item_id, kind, label, addon_id, "
+                    " server_id, slots, status, provisioning_status, created_at, "
+                    " slots_applied) "
+                    "VALUES (9005, :user_id, :order_id, :item_id, 'addon', 'Migration', "
+                    " :addon_id, :server_id, 5, 'active', 'ready', now(), 99)"
+                ),
+                {
+                    "user_id": ids["user"],
+                    "order_id": ids["order"],
+                    "item_id": ids["items"][0],
+                    "addon_id": ids["addon"],
+                    "server_id": ids["aktiv"],
+                },
+            )
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            werte = dict(
+                conn.execute(
+                    text(
+                        "SELECT id, slots_applied FROM shop_entitlements "
+                        "WHERE id IN (9001, 9005)"
+                    )
+                ).all()
+            )
+        assert werte == {9001: 5, 9005: 99}
         command.downgrade(config, "20261219_02")
         assert "slots_applied" not in {
             c["name"] for c in inspect(engine).get_columns("shop_entitlements")

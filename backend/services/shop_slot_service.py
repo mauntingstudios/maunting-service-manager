@@ -260,6 +260,26 @@ def apply_server_slots(
     }
 
 
+def sync_server_slots(
+    db: Session,
+    server: Server,
+    *,
+    base_slots: int,
+    commit_env: bool = True,
+) -> tuple[EffektiveSlots, dict[str, int | str | bool | None]]:
+    """Schreibt Basis plus gebuchte Extra-Slots und merkt sie als angewandt.
+
+    Die eine Stelle fuer Admin, Hoster und Fulfillment: die uebergebene Basis
+    zaehlt nie die schon angewandten Extras falsch mit, aktive Slot-Add-ons
+    kommen oben drauf, danach steht ``slots_applied`` je Zeile fest.
+    """
+    stand = effektive_slots(db, server, basis_override=base_slots)
+    ziel = int(stand.gesamt if stand.gesamt is not None else base_slots)
+    result = apply_server_slots(db, server, ziel, commit_env=commit_env)
+    mark_slot_addons_applied(db, server.id)
+    return stand, result
+
+
 def _reconcile_slots(
     db: Session, server: Server, *, commit: bool
 ) -> dict[str, object]:
