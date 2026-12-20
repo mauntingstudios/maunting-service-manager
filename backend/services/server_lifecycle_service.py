@@ -1514,13 +1514,16 @@ def _run_restart(
             iptables_revoke_server(server.name, server.public_bind_ip or "", ports_list)
         raise HTTPException(status_code=500, detail=start_result["error"])
 
-    server.status = "running"
-    server.status_message = None
-    server.last_started_at = _utcnow()
-    _sync_frontend_online_state(db, server, True)
-    db.commit()
-    from services.change_timeline_service import log_change_event
-    log_change_event(db, server.id, "restart", "Server neugestartet.")
+    server = _persist_server_running_after_start(db, server, started_at=_utcnow())
+    try:
+        from services.change_timeline_service import log_change_event
+        log_change_event(db, server.id, "restart", "Server neugestartet.")
+    except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.warning("Restart-Timeline-Eintrag fuer Server %s uebersprungen: %s", server.id, exc)
     _datenbank_einrichtung_nachziehen(server)
 
 
