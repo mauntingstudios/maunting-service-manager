@@ -594,7 +594,8 @@ class TestBindMountPermissionRepair:
         kwargs = mock_run.call_args.kwargs
         assert kwargs["volumes"] == [VolumeBind(str(tmp_path), "/home/container", read_only=False)]
         script = kwargs["command"][1]
-        assert "g+rwxs" in script
+        assert "u+rwx,g+rwx,o-rwx" in script
+        assert "g+rwxs" not in script
         assert "chown 1000:1000" in script
         assert "chown -h 1000:1000" in script
 

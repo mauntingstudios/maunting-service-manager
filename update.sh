@@ -957,6 +957,119 @@ QUOTAEOF
     chown root:root /usr/local/sbin/msm-quota
     chmod 755 /usr/local/sbin/msm-quota
 
+    # Server-Ownership-Wrapper (Root-Gate für Rootless-Docker-Sub-UID-Abgleich)
+    cat > /usr/local/sbin/msm-server-chown <<'CHOWNEOF'
+#!/usr/bin/env bash
+# MSM Server Ownership Wrapper — narrow root-only privilege boundary.
+# Invoked exclusively via `sudo -n /usr/local/sbin/msm-server-chown ...` by `msm-agent`.
+set -euo pipefail
+
+BASE_DIR="${MSM_SERVERS_DIR:-/opt/msm/servers}"
+DOCKER_USER="${MSM_DOCKER_USER:-msm-docker}"
+SUBUID_FILE="${MSM_SUBUID_FILE:-/etc/subuid}"
+SUBGID_FILE="${MSM_SUBGID_FILE:-/etc/subgid}"
+
+die() {
+    printf 'msm-server-chown: %s\n' "$*" >&2
+    exit 1
+}
+
+if [[ $# -eq 1 && "$1" == "--version" ]]; then
+    printf 'msm-server-chown 1.0\n'
+    exit 0
+fi
+
+if [[ $# -ne 4 || "$1" != "align" ]]; then
+    die "disallowed invocation (expected: align <server_key> <container_uid> <container_gid>)"
+fi
+
+SERVER_KEY="$2"
+CONTAINER_UID="$3"
+CONTAINER_GID="$4"
+
+if [[ ! "$SERVER_KEY" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || [[ "$SERVER_KEY" == *".."* ]]; then
+    die "invalid server_key"
+fi
+if [[ ! "$CONTAINER_UID" =~ ^[0-9]{1,5}$ ]] || [[ ! "$CONTAINER_GID" =~ ^[0-9]{1,5}$ ]]; then
+    die "invalid container uid/gid"
+fi
+if (( CONTAINER_UID > 65534 || CONTAINER_GID > 65534 )); then
+    die "container uid/gid out of allowed range (0..65534)"
+fi
+
+[[ -d "$BASE_DIR" && ! -L "$BASE_DIR" ]] || die "base directory missing or is a symlink: $BASE_DIR"
+REAL_BASE="$(realpath -e -- "$BASE_DIR")" || die "failed to resolve base directory"
+
+RAW_TARGET="$REAL_BASE/$SERVER_KEY"
+[[ -e "$RAW_TARGET" ]] || die "server directory does not exist: $SERVER_KEY"
+[[ ! -L "$RAW_TARGET" ]] || die "refusing symlink server directory: $SERVER_KEY"
+[[ -d "$RAW_TARGET" ]] || die "target is not a directory: $SERVER_KEY"
+
+REAL_TARGET="$(realpath -e -- "$RAW_TARGET")" || die "failed to resolve target directory"
+if [[ "$REAL_TARGET" == "$REAL_BASE" || "$(dirname -- "$REAL_TARGET")" != "$REAL_BASE" ]]; then
+    die "target must be a direct child of $REAL_BASE"
+fi
+
+map_id() {
+    local kind="$1"
+    local cid="$2"
+    local map_file="$3"
+    local user_name="$4"
+    local base_host_id=""
+    local entry_user start count _rest
+
+    if [[ -r "$map_file" ]]; then
+        while IFS=: read -r entry_user start count _rest; do
+            if [[ "$entry_user" == "$user_name" && "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ && "$count" -gt 0 ]]; then
+                if (( cid == 0 )); then
+                    if [[ "$kind" == "uid" ]]; then
+                        base_host_id="$(id -u -- "$user_name" 2>/dev/null || true)"
+                    else
+                        base_host_id="$(id -g -- "$user_name" 2>/dev/null || true)"
+                    fi
+                    [[ "$base_host_id" =~ ^[0-9]+$ ]] || die "failed to resolve host $kind for $user_name"
+                    printf '%s\n' "$base_host_id"
+                    return 0
+                fi
+                if (( cid > count )); then
+                    die "container $kind $cid exceeds sub$kind range ($count) for $user_name"
+                fi
+                printf '%s\n' "$(( start + cid - 1 ))"
+                return 0
+            fi
+        done < "$map_file"
+    fi
+    printf '%s\n' "$cid"
+}
+
+HOST_UID="$(map_id uid "$CONTAINER_UID" "$SUBUID_FILE" "$DOCKER_USER")"
+HOST_GID="$(map_id gid "$CONTAINER_GID" "$SUBGID_FILE" "$DOCKER_USER")"
+
+find -P "$REAL_TARGET" -xdev \
+    \( -path "$REAL_TARGET/pgdata" \
+       -o -path "$REAL_TARGET/tls" \
+       -o -path "$REAL_TARGET/.msm/postgres-data" \
+       -o -path "$REAL_TARGET/lost+found" \) -prune \
+    -o \( ! -uid "$HOST_UID" -o ! -gid "$HOST_GID" \) -exec chown -h "$HOST_UID:$HOST_GID" {} +
+
+find -P "$REAL_TARGET" -xdev \
+    \( -path "$REAL_TARGET/pgdata" \
+       -o -path "$REAL_TARGET/tls" \
+       -o -path "$REAL_TARGET/.msm/postgres-data" \
+       -o -path "$REAL_TARGET/lost+found" \) -prune \
+    -o -type d -perm -2000 -exec chmod g-s {} +
+
+ACTUAL_UID="$(stat -c '%u' -- "$REAL_TARGET")"
+ACTUAL_GID="$(stat -c '%g' -- "$REAL_TARGET")"
+if [[ "$ACTUAL_UID" != "$HOST_UID" || "$ACTUAL_GID" != "$HOST_GID" ]]; then
+    die "post-align check failed for $SERVER_KEY: got $ACTUAL_UID:$ACTUAL_GID, expected $HOST_UID:$HOST_GID"
+fi
+
+printf 'ok %s %s:%s\n' "$SERVER_KEY" "$HOST_UID" "$HOST_GID"
+CHOWNEOF
+    chown root:root /usr/local/sbin/msm-server-chown
+    chmod 755 /usr/local/sbin/msm-server-chown
+
     # Caddy-Wrapper (Root-Gate für Caddyfile-Konfigurationen)
     cat > /usr/local/sbin/msm-caddy <<'CADDYEOF'
 #!/bin/sh
@@ -1149,6 +1262,7 @@ Defaults:msm-agent !authenticate
 
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-quota
+msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-server-chown
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-agent-firewall *
 msm-agent ALL=(root) NOPASSWD: /usr/bin/systemctl restart msm-agent.service, /bin/systemctl restart msm-agent.service
 AGENTSUDOEOF
@@ -1156,6 +1270,52 @@ AGENTSUDOEOF
 
     # Validierung des Caddy-Root-Helfers
     sudo -u msm sudo -n /usr/local/sbin/msm-caddy reload >/dev/null 2>&1 || true
+
+    # Bestehende Serververzeichnisse mit ungemapptem Root-Owner generisch auf ihre gemappte Sub-UID/GID abgleichen.
+    if [[ -x /usr/local/sbin/msm-server-chown && -d /opt/msm/servers && -r /etc/subuid ]]; then
+        SUBUID_START=""
+        SUBUID_COUNT=""
+        while IFS=: read -r entry_user start count _rest; do
+            if [[ "$entry_user" == "msm-docker" && "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]]; then
+                SUBUID_START="$start"
+                SUBUID_COUNT="$count"
+                break
+            fi
+        done < /etc/subuid
+        if [[ -n "$SUBUID_START" && -n "$SUBUID_COUNT" ]]; then
+            SUBUID_END=$(( SUBUID_START + SUBUID_COUNT - 1 ))
+            for srv_dir in /opt/msm/servers/*; do
+                [[ -d "$srv_dir" && ! -L "$srv_dir" ]] || continue
+                srv_name="$(basename -- "$srv_dir")"
+                case "$srv_name" in
+                    _ai_projects|msm-pending-create|lost+found) continue ;;
+                esac
+                root_uid="$(stat -c '%u' -- "$srv_dir" 2>/dev/null || continue)"
+                # Bereits im Rootless-Sub-UID-Bereich -> nichts nötig.
+                if (( root_uid >= SUBUID_START && root_uid <= SUBUID_END )); then
+                    continue
+                fi
+                detected_pair="$(
+                    find "$srv_dir" -mindepth 1 -maxdepth 1 -xdev -not -type l \
+                        -printf '%u:%g\n' 2>/dev/null \
+                    | awk -v s="$SUBUID_START" -v e="$SUBUID_END" -F: '$1 >= s && $1 <= e && $2 >= s && $2 <= e { print $1":"$2 }' \
+                    | sort | uniq -c | sort -rn | head -n 1 | awk '{print $2}' || true
+                )"
+                if [[ -n "$detected_pair" ]]; then
+                    d_huid="${detected_pair%%:*}"
+                    d_hgid="${detected_pair##*:}"
+                    d_cuid=$(( d_huid - SUBUID_START + 1 ))
+                    d_cgid=$(( d_hgid - SUBUID_START + 1 ))
+                    if /usr/local/sbin/msm-server-chown align "$srv_name" "$d_cuid" "$d_cgid"; then
+                        ok "Server-Owner für $srv_name generisch auf Container-UID $d_cuid:$d_cgid ($d_huid:$d_hgid) korrigiert"
+                    else
+                        warn "Server-Owner für $srv_name konnte nicht automatisch korrigiert werden"
+                    fi
+                fi
+            done
+        fi
+    fi
+
     ok "sudoers aktualisiert (direkt als root + Wrapper, ohne Container-systemctl)"
 fi
 

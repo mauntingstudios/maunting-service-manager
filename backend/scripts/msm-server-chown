@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# MSM Server Ownership Wrapper — narrow root-only privilege boundary.
+# Invoked exclusively via `sudo -n /usr/local/sbin/msm-server-chown ...` by `msm-agent`.
+# Aligns a managed server directory and its unmapped entries (created by msm-agent/msm/root)
+# to the mapped rootless Docker host UID/GID for the requested container user.
+#
+# Usage:
+#   msm-server-chown --version
+#   msm-server-chown align <server_key> <container_uid> <container_gid>
+
+set -euo pipefail
+
+BASE_DIR="${MSM_SERVERS_DIR:-/opt/msm/servers}"
+DOCKER_USER="${MSM_DOCKER_USER:-msm-docker}"
+SUBUID_FILE="${MSM_SUBUID_FILE:-/etc/subuid}"
+SUBGID_FILE="${MSM_SUBGID_FILE:-/etc/subgid}"
+
+die() {
+    printf 'msm-server-chown: %s\n' "$*" >&2
+    exit 1
+}
+
+if [[ $# -eq 1 && "$1" == "--version" ]]; then
+    printf 'msm-server-chown 1.0\n'
+    exit 0
+fi
+
+if [[ $# -ne 4 || "$1" != "align" ]]; then
+    die "disallowed invocation (expected: align <server_key> <container_uid> <container_gid>)"
+fi
+
+SERVER_KEY="$2"
+CONTAINER_UID="$3"
+CONTAINER_GID="$4"
+
+# Strict allowlist for server directory key (no slashes, no traversal).
+if [[ ! "$SERVER_KEY" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || [[ "$SERVER_KEY" == *".."* ]]; then
+    die "invalid server_key"
+fi
+
+# Strictly validate container UID/GID range.
+if [[ ! "$CONTAINER_UID" =~ ^[0-9]{1,5}$ ]] || [[ ! "$CONTAINER_GID" =~ ^[0-9]{1,5}$ ]]; then
+    die "invalid container uid/gid"
+fi
+if (( CONTAINER_UID > 65534 || CONTAINER_GID > 65534 )); then
+    die "container uid/gid out of allowed range (0..65534)"
+fi
+
+# Reject symlinked base directory or server directory.
+[[ -d "$BASE_DIR" && ! -L "$BASE_DIR" ]] || die "base directory missing or is a symlink: $BASE_DIR"
+REAL_BASE="$(realpath -e -- "$BASE_DIR")" || die "failed to resolve base directory"
+
+RAW_TARGET="$REAL_BASE/$SERVER_KEY"
+[[ -e "$RAW_TARGET" ]] || die "server directory does not exist: $SERVER_KEY"
+[[ ! -L "$RAW_TARGET" ]] || die "refusing symlink server directory: $SERVER_KEY"
+[[ -d "$RAW_TARGET" ]] || die "target is not a directory: $SERVER_KEY"
+
+REAL_TARGET="$(realpath -e -- "$RAW_TARGET")" || die "failed to resolve target directory"
+if [[ "$REAL_TARGET" == "$REAL_BASE" || "$(dirname -- "$REAL_TARGET")" != "$REAL_BASE" ]]; then
+    die "target must be a direct child of $REAL_BASE"
+fi
+
+# Map container UID/GID to host UID/GID via rootless subuid/subgid when available.
+map_id() {
+    local kind="$1"
+    local cid="$2"
+    local map_file="$3"
+    local user_name="$4"
+    local base_host_id=""
+    local line start count
+
+    if [[ -r "$map_file" ]]; then
+        while IFS=: read -r entry_user start count _rest; do
+            if [[ "$entry_user" == "$user_name" && "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ && "$count" -gt 0 ]]; then
+                if (( cid == 0 )); then
+                    if [[ "$kind" == "uid" ]]; then
+                        base_host_id="$(id -u -- "$user_name" 2>/dev/null || true)"
+                    else
+                        base_host_id="$(id -g -- "$user_name" 2>/dev/null || true)"
+                    fi
+                    [[ "$base_host_id" =~ ^[0-9]+$ ]] || die "failed to resolve host $kind for $user_name"
+                    printf '%s\n' "$base_host_id"
+                    return 0
+                fi
+                if (( cid > count )); then
+                    die "container $kind $cid exceeds sub$kind range ($count) for $user_name"
+                fi
+                printf '%s\n' "$(( start + cid - 1 ))"
+                return 0
+            fi
+        done < "$map_file"
+    fi
+
+    # Fallback for non-rootless (standard root Docker) hosts.
+    printf '%s\n' "$cid"
+}
+
+HOST_UID="$(map_id uid "$CONTAINER_UID" "$SUBUID_FILE" "$DOCKER_USER")"
+HOST_GID="$(map_id gid "$CONTAINER_GID" "$SUBGID_FILE" "$DOCKER_USER")"
+
+# Fast, symlink-safe alignment: only touch entries whose UID or GID differs.
+# Protected subtrees (pgdata, tls, .msm/postgres-data, lost+found) are strictly skipped.
+find -P "$REAL_TARGET" -xdev \
+    \( -path "$REAL_TARGET/pgdata" \
+       -o -path "$REAL_TARGET/tls" \
+       -o -path "$REAL_TARGET/.msm/postgres-data" \
+       -o -path "$REAL_TARGET/lost+found" \) -prune \
+    -o \( ! -uid "$HOST_UID" -o ! -gid "$HOST_GID" \) -exec chown -h "$HOST_UID:$HOST_GID" {} +
+
+# Strip setgid on directories so unmapped host GIDs are never inherited inside rootless userns.
+find -P "$REAL_TARGET" -xdev \
+    \( -path "$REAL_TARGET/pgdata" \
+       -o -path "$REAL_TARGET/tls" \
+       -o -path "$REAL_TARGET/.msm/postgres-data" \
+       -o -path "$REAL_TARGET/lost+found" \) -prune \
+    -o -type d -perm -2000 -exec chmod g-s {} +
+
+ACTUAL_UID="$(stat -c '%u' -- "$REAL_TARGET")"
+ACTUAL_GID="$(stat -c '%g' -- "$REAL_TARGET")"
+if [[ "$ACTUAL_UID" != "$HOST_UID" || "$ACTUAL_GID" != "$HOST_GID" ]]; then
+    die "post-align check failed for $SERVER_KEY: got $ACTUAL_UID:$ACTUAL_GID, expected $HOST_UID:$HOST_GID"
+fi
+
+printf 'ok %s %s:%s\n' "$SERVER_KEY" "$HOST_UID" "$HOST_GID"

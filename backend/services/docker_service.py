@@ -1361,7 +1361,10 @@ def _run_container_via_node(
     try:
         result = NodeClient.from_node(node).create_container(body)
         cid = result.get("id") or ""
-        return {"ok": True, "stdout": f"{cid}\n" if cid else "", "stderr": ""}
+        payload: dict[str, Any] = {"ok": True, "stdout": f"{cid}\n" if cid else "", "stderr": ""}
+        if result.get("permission_repair_errors"):
+            payload["permission_repair_errors"] = list(result["permission_repair_errors"])
+        return payload
     except NodeClientError as exc:
         logger.warning("node create_container failed")
         return {"ok": False, "error": exc.message[:1500], "stdout": "", "stderr": ""}
@@ -1858,7 +1861,7 @@ def repair_bind_mount_permissions(
     # Kein set -e: einzelne chmod/chown-Fehler (z. B. root-owned Dateien unter
     # Rootless Docker) duerfen den gesamten Start nicht abbrechen.
     script_parts = []
-    if geteilte_gid is not None:
+    if owner_uid_gid is None and geteilte_gid is not None:
         # Gruppe **vor** den Rechten: sonst traegt eine Datei kurz g+rw fuer
         # eine Gruppe, der sie gleich nicht mehr gehoert.
         if has_protected:
@@ -1869,11 +1872,9 @@ def repair_bind_mount_permissions(
             script_parts.append(
                 f"chgrp -R {int(geteilte_gid)} {target} 2>/dev/null || true"
             )
+    dir_mode = "u+rwx,g+rwx,o-rwx" if owner_uid_gid is not None else "u+rwx,g+rwxs,o-rwx"
     script_parts.extend([
-        # `g+s` auf Verzeichnissen ist der Teil, der das Ergebnis **haelt**:
-        # ohne ihn traegt jede neu angelegte Datei wieder die Gruppe ihres
-        # Erzeugers, und in ein paar Tagen passt nichts mehr zusammen.
-        f"find {target} {prune_expr} -xdev -type d -exec chmod u+rwx,g+rwxs,o-rwx {{}} + 2>/dev/null || true",
+        f"find {target} {prune_expr} -xdev -type d -exec chmod {dir_mode} {{}} + 2>/dev/null || true",
         f"find {target} {prune_expr} -xdev -type f -exec chmod u-s,g-s,u+rw,g+rw,o-rwx {{}} + 2>/dev/null || true",
         # Ausfuehrbare Dateien behalten ihr x fuer die Gruppe — Spielserver
         # starten sonst nicht, weil ihre Startskripte nicht mehr laufen.

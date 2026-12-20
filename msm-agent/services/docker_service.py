@@ -448,6 +448,7 @@ def create_container(
     client = _get_client()
 
     # Repair permissions for all writable volumes before starting the container
+    repair_errors: list[str] = []
     if volumes:
         for host_path, binding in volumes.items():
             if binding.get("mode") == "ro":
@@ -463,13 +464,18 @@ def create_container(
                             target_uid_gid = (int(parts[0]), int(parts[0]))
                     except Exception:
                         pass
-                repair_bind_mount_permissions(
+                repair_res = repair_bind_mount_permissions(
                     host_path,
                     container_path=binding.get("bind") or "/data",
                     owner_uid_gid=target_uid_gid,
                 )
+                if isinstance(repair_res, dict) and not repair_res.get("ok"):
+                    err_msg = str(repair_res.get("error") or "Unbekannter Fehler bei der Rechte-Reparatur")
+                    logger.error("Agent permission repair failed for %s: %s", host_path, err_msg)
+                    repair_errors.append(err_msg)
             except Exception as exc:
-                logger.warning("Agent permission repair failed for %s: %s", host_path, exc)
+                logger.error("Agent permission repair failed for %s: %s", host_path, exc)
+                repair_errors.append(str(exc))
 
     # Remove existing with same name (idempotent recreate)
     try:
@@ -590,6 +596,8 @@ def create_container(
                 except Exception:
                     pass
                 detail = f"Container wurde direkt nach dem Start beendet (Exit-Code {exit_code})."
+                if repair_errors:
+                    detail = f"{detail} Ursache Rechte-/Owner-Prüfung: {' | '.join(repair_errors)}"
                 if logs:
                     # Das ENDE der Ausgabe zeigen, nicht den Anfang: Crash-Gründe
                     # und Tracebacks stehen in den letzten Zeilen.
@@ -599,11 +607,14 @@ def create_container(
                 except (DockerException, OSError):
                     logger.warning("docker cleanup after startup failure failed")
                 raise DockerUnavailableError(detail)
-        return {
+        result_payload: dict[str, Any] = {
             "ok": True,
             "name": name,
             "id": (getattr(container, "id", "") or "")[:12],
         }
+        if repair_errors:
+            result_payload["permission_repair_errors"] = repair_errors
+        return result_payload
     except ImageNotFound as exc:
         raise ValueError(f"Image not found: {image}") from exc
     except (DockerException, OSError) as exc:
@@ -1438,6 +1449,73 @@ def _decode(data: bytes | str | None) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+_SERVER_CHOWN_WRAPPER = "/usr/local/sbin/msm-server-chown"
+_SERVER_CHOWN_ENV = {
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "LC_ALL": "C",
+}
+
+
+def _align_host_ownership_via_wrapper(
+    base_path: Path,
+    owner_uid_gid: tuple[int, int],
+    *,
+    timeout: int = 300,
+) -> dict[str, Any]:
+    """Invoke the narrow root-owned wrapper to align unmapped host owners."""
+    if os.name != "posix" or not os.path.isfile(_SERVER_CHOWN_WRAPPER):
+        return {"ok": True, "skipped": True, "reason": "wrapper_not_installed"}
+    uid, gid = int(owner_uid_gid[0]), int(owner_uid_gid[1])
+    server_key = base_path.name
+    try:
+        proc = subprocess.run(
+            ["sudo", "-n", _SERVER_CHOWN_WRAPPER, "align", server_key, str(uid), str(gid)],
+            env=_SERVER_CHOWN_ENV,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.error("msm-server-chown invocation failed for %s: %s", server_key, exc)
+        return {"ok": False, "error": f"msm-server-chown Aufruf fehlgeschlagen: {exc}"}
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        logger.error("msm-server-chown failed for %s (target %s:%s): %s", server_key, uid, gid, detail)
+        return {"ok": False, "error": detail}
+    return {"ok": True, "stdout": (proc.stdout or "").strip(), "stderr": (proc.stderr or "").strip()}
+
+
+def _verify_host_root_owner(
+    base_path: Path,
+    owner_uid_gid: tuple[int, int],
+) -> tuple[bool, str | None]:
+    """Verify server root ownership matches the mapped container UID on POSIX hosts."""
+    if os.name != "posix":
+        return True, None
+    try:
+        from services.file_service import map_container_uid_gid_to_host
+
+        mapped = map_container_uid_gid_to_host(owner_uid_gid[0], owner_uid_gid[1])
+    except Exception:
+        mapped = None
+    if mapped is None:
+        return True, None
+    expected_uid, _expected_gid = mapped
+    try:
+        st = os.stat(base_path)
+    except OSError as exc:
+        return False, f"Server-Verzeichnis {base_path.name} konnte nicht geprüft werden: {exc}"
+    if st.st_uid != expected_uid:
+        return (
+            False,
+            f"Server-Verzeichnis '{base_path.name}' gehört Host-UID {st.st_uid} statt {expected_uid} "
+            f"(Container-UID {owner_uid_gid[0]}). Im Rootless-Docker-Namespace erscheint dieser Owner "
+            f"als 'nobody' — Laufzeiten wie Wine verweigern dann den Start.",
+        )
+    return True, None
+
+
 def repair_bind_mount_permissions(
     host_path: str,
     *,
@@ -1445,23 +1523,14 @@ def repair_bind_mount_permissions(
     owner_uid_gid: tuple[int, int] | None = None,
     timeout: int = 600,
 ) -> dict:
-    """Normalisiert Rechte eines Server-Bind-Mounts — Gruppenmodell wie im Backend.
+    """Normalisiert Owner/Rechte eines Server-Bind-Mounts — generisch für alle Runtimes.
 
-    Hier stand die alte harte Fassung: ``chown`` auf einen Default plus
-    ``chmod 0750/0640`` exakt. Das brach das Gruppenmodell des Backends in
-    beide Richtungen — ``0640`` nahm der Gruppe das Schreibrecht, der exakte
-    Modus loeschte das setgid-Bit, und neue Dateien erbten die geteilte
-    Gruppe ``msm-srv-<gid>`` nicht mehr. Obendrein rief der Default
-    ``container_runtime_uid_gid()`` auf, das es im Agenten nie gab: ohne
-    expliziten ``user`` warf jede Reparatur ``NameError``, den das
-    ``except Exception`` an der Aufrufstelle verschluckte — die Funktion war
-    dort seit jeher tot.
-
-    Jetzt gilt dieselbe Regel wie in `backend/services/docker_service.py`:
-    Gruppe des Serververzeichnisses uebernehmen, ``g+rwxs`` auf Verzeichnisse,
-    ``g+rw`` (+``g+x`` wo der Eigentuemer x hat) auf Dateien, ``o-rwx`` —
-    und ``chown`` nur, wenn der Aufrufer die Ziel-UID ausdruecklich kennt
-    (der Fall "Game-Container laeuft als user=X:Y").
+    Wenn ``owner_uid_gid`` gesetzt ist (z. B. ``(1000, 1000)``), ruft die Funktion
+    zuerst den schmalen Root-Wrapper ``/usr/local/sbin/msm-server-chown`` auf, damit
+    auch Dateien von ``msm-agent``/``msm``/``root`` (ungemappt im Rootless-Docker-
+    Namespace) sauber auf die gemappte Host-UID/GID umgestellt werden.
+    Danach wird das Ergebnis explizit geprüft — ein Ownership-Fehler wird niemals
+    still verschluckt.
     """
     import shlex
 
@@ -1474,6 +1543,7 @@ def repair_bind_mount_permissions(
     base = str(base_path)
     if not os.path.isdir(base):
         return {"ok": False, "error": "Server-Verzeichnis existiert nicht", "stdout": "", "stderr": ""}
+
     def _sync_host_acl() -> None:
         try:
             from services.file_service import apply_shared_server_acl
@@ -1485,6 +1555,12 @@ def repair_bind_mount_permissions(
             )
         except Exception:
             pass
+
+    wrapper_error: str | None = None
+    if owner_uid_gid is not None:
+        wrapper_res = _align_host_ownership_via_wrapper(base_path, owner_uid_gid, timeout=timeout)
+        if not wrapper_res.get("ok"):
+            wrapper_error = str(wrapper_res.get("error") or "Root-Wrapper fehlgeschlagen")
 
     _sync_host_acl()
     try:
@@ -1500,9 +1576,7 @@ def repair_bind_mount_permissions(
         f"-o -path {shlex.quote(raw_target + '/lost+found')} \\) -prune -o"
     )
     script_parts = []
-    if geteilte_gid is not None:
-        # Gruppe **vor** den Rechten: sonst traegt eine Datei kurz g+rw fuer
-        # eine Gruppe, der sie gleich nicht mehr gehoert.
+    if owner_uid_gid is None and geteilte_gid is not None:
         has_protected = any((base_path / d).exists() for d in ("pgdata", "tls", "lost+found"))
         if has_protected:
             script_parts.append(
@@ -1510,8 +1584,9 @@ def repair_bind_mount_permissions(
             )
         else:
             script_parts.append(f"chgrp -R {int(geteilte_gid)} {target} 2>/dev/null || true")
+    dir_mode = "u+rwx,g+rwx,o-rwx" if owner_uid_gid is not None else "u+rwx,g+rwxs,o-rwx"
     script_parts.extend([
-        f"find {target} {prune_expr} -xdev -type d -exec chmod u+rwx,g+rwxs,o-rwx {{}} + 2>/dev/null || true",
+        f"find {target} {prune_expr} -xdev -type d -exec chmod {dir_mode} {{}} + 2>/dev/null || true",
         f"find {target} {prune_expr} -xdev -type f -exec chmod u-s,g-s,u+rw,g+rw,o-rwx {{}} + 2>/dev/null || true",
         f"find {target} {prune_expr} -xdev -type f -perm -u+x -exec chmod g+x {{}} + 2>/dev/null || true",
     ])
@@ -1534,4 +1609,17 @@ def repair_bind_mount_permissions(
         timeout=timeout,
     )
     _sync_host_acl()
+    if owner_uid_gid is not None:
+        owner_ok, owner_err = _verify_host_root_owner(base_path, owner_uid_gid)
+        if not owner_ok:
+            full_err = owner_err or "Ownership-Prüfung fehlgeschlagen"
+            if wrapper_error:
+                full_err = f"{full_err} Ursache ({_SERVER_CHOWN_WRAPPER}): {wrapper_error}"
+            logger.error("Ownership check failed after repair for %s: %s", base_path, full_err)
+            return {
+                "ok": False,
+                "error": full_err,
+                "stdout": res.get("stdout", "") if isinstance(res, dict) else "",
+                "stderr": res.get("stderr", "") if isinstance(res, dict) else "",
+            }
     return res

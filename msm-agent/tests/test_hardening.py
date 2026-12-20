@@ -308,10 +308,11 @@ def test_permission_repair_uses_group_model_not_world_or_hard_modes(monkeypatch,
     repair_bind_mount_permissions(str(target), owner_uid_gid=(1000, 1000))
 
     script = run.call_args.kwargs["command"][1]
-    # Geteilte Gruppe + setgid halten das Modell; "andere" bleiben draussen.
-    assert "g+rwxs" in script
+    # Mit explizitem Container-Owner: kein setgid (g+s), keine Host-GID-Vererbung, "andere" draussen.
+    assert "u+rwx,g+rwx,o-rwx" in script
+    assert "g+rwxs" not in script
     assert "o-rwx" in script
-    assert "chgrp -R" in script
+    assert "chgrp -R" not in script
     # Keine Weltrechte, keine harten Modi mehr.
     assert "a+rwx" not in script and "a+rwX" not in script
     assert "chmod 0750" not in script

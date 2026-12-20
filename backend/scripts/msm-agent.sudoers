@@ -6,4 +6,5 @@ Defaults:msm-agent !authenticate
 
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-iptables
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-quota
+msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-server-chown
 msm-agent ALL=(root) NOPASSWD: /usr/local/sbin/msm-agent-firewall *

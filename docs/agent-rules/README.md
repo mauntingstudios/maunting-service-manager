@@ -15,6 +15,7 @@ Regel: Erst die passende Datei VOLLSTÄNDIG lesen, dann arbeiten. Kein „kenne 
 | Neue oder aktualisierte Dependency | `dependencies.md` |
 | Sichtbare Texte, UI-Texte, Doku | `text-und-sprache.md` |
 | Android-Build, APK, Tauri mobil | `android-build-notizen.md` |
+| Rootless-Docker, Container-Rechte, Server-Owner, `msm-server-chown` | `rootless-container-ownership.md` |
 | Bekannte Fehlermuster (Abschnitt 0) | Lektionen in `AGENTS.md` + `lektionen-*.md` (Liste unten) |
 
 ## Dateien im Überblick
@@ -25,6 +26,7 @@ Kernregeln (Pflichtlektüre je nach Kontext):
 - `daten-und-architektur.md` – Kritische Daten, Invarianten, Architekturgrenzen (aus `AGENTS.md` §4 + §5). Lesen bei Backend-, Security- und Architektur-Arbeit.
 - `text-und-sprache.md` – Natürlichkeit, KI-Stil, Textintegrität (aus `AGENTS.md` §11, HS-Erweiterung). Lesen bei JEDER Arbeit an sichtbaren Texten.
 - `android-build-notizen.md` – Tauri-Android-Stolperfallen (ehemaliger Anhang aus `AGENTS.md`). Lesen bei Android-Build/APK-Arbeit.
+- `rootless-container-ownership.md` – Verbindliche Regel für Rootless-Docker-Sub-UID-Ownership, `/usr/local/sbin/msm-server-chown`, Fehlertransparenz und `install.sh`/`update.sh`-Pflicht.
 - `security.md` – Security-Modell, Secrets, Krypto. Lesen bei Auth, Vault, Keys, Storage, Sync, Logging, produktionsnahen Daten.
 - `architecture.md` – Schichten, Verantwortlichkeiten, Refactoring. Lesen bei UI-Struktur, Hooks, Services, Routing, Modularchitektur.
 - `dependencies.md` – Supply-Chain, Dependency-Prüfung, ADR-Pflicht. Lesen bei neuen/aktualisierten Libraries und Build-Tooling.

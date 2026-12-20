@@ -930,6 +930,11 @@ class GamePlugin(ABC):
             server_id=server.id,  # enables pull progress in console
             node=node,
         )
+        for repair_err in result.get("permission_repair_errors") or []:
+            _append_console_log(
+                server.id,
+                f"[MSM] WARNUNG Rechte-/Owner-Prüfung: {repair_err}\n",
+            )
         if not result["ok"]:
             _append_console_log(server.id, f"[MSM] Container-Start fehlgeschlagen: {result['error']}\n")
             return {"error": result["error"]}
