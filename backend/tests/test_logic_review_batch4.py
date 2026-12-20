@@ -18,8 +18,11 @@ from models import (
 )
 from services import (
     domain_quota_service,
+    hoster_service_lifecycle,
     monitoring_quota_service,
     role_service,
+    shop_fulfillment_service,
+    shop_server_apply_service,
     shop_slot_service,
 )
 from services.ai_action_errors import AiActionStateError
@@ -53,6 +56,7 @@ def _make_order_and_item(
     slots: int | None = None,
     addon_id: int | None = None,
     server_id: int | None = None,
+    game_type: str | None = None,
 ) -> tuple[ShopOrder, ShopOrderItem]:
     order = ShopOrder(
         number=f"ORD-{uuid4().hex[:8]}",
@@ -71,7 +75,7 @@ def _make_order_and_item(
     item = ShopOrderItem(
         order_id=order.id,
         kind=kind,
-        game_type="palworld" if kind == "server" else "addon",
+        game_type=game_type or ("palworld" if kind == "server" else "addon"),
         addon_id=addon_id,
         server_id=server_id,
         name=name,
@@ -352,6 +356,266 @@ def test_update_server_slots_writes_base_plus_extra_and_keeps_base_on_entitlemen
     reconcile = shop_slot_service.reconcile_server_slots(db, server.id)
     assert reconcile["changed"] is False
     assert reconcile["slots"] == 25
+
+
+def _slot_addon(db: Session, *, extra_slots: int = 5) -> ShopAddon:
+    addon = ShopAddon(
+        slug=f"slots-rest-{uuid4().hex[:8]}",
+        name=f"+{extra_slots} Slots",
+        category="slots",
+        scope="server",
+        price_cents=199,
+        currency="EUR",
+        billing_interval="month",
+        tax_rate_percent=19,
+        extra_slots=extra_slots,
+        active=True,
+    )
+    db.add(addon)
+    db.commit()
+    db.refresh(addon)
+    return addon
+
+
+def test_legacy_backfill_prevents_double_count_without_server_entitlement(
+    db: Session, regular_user: User
+) -> None:
+    """Altbestand (applied = Basis + Extra, slots_applied = Extra) zaehlt nicht doppelt."""
+    server = Server(
+        name=f"slot-legacy-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-legacy-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    addon = _slot_addon(db, extra_slots=5)
+    ent = _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+    # Zustand nach der Migration: Konfiguration enthaelt bereits 16 + 5 = 21.
+    shop_slot_service.apply_server_slots(db, server, 21)
+    ent.slots_applied = 5
+    db.commit()
+
+    stand = shop_slot_service.effektive_slots(db, server)
+    assert stand.basis == 16
+    assert stand.extra == 5
+    assert stand.gesamt == 21
+    assert shop_slot_service.read_configured_slots(db, server) == 21
+
+
+def test_not_applied_extra_keeps_base_and_reconcile_adds_it_once(
+    db: Session, regular_user: User
+) -> None:
+    """Basis 16, Extra 5 noch nicht angewandt -> nach Abgleich 21, stabil."""
+    server = Server(
+        name=f"slot-open-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-open-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    addon = _slot_addon(db, extra_slots=5)
+    ent = _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+    shop_slot_service.apply_server_slots(db, server, 16)
+    ent.slots_applied = 0
+    db.commit()
+
+    stand = shop_slot_service.effektive_slots(db, server)
+    assert stand.basis == 16
+    assert stand.gesamt == 21
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": True,
+        "slots": 21,
+    }
+    db.refresh(ent)
+    assert ent.slots_applied == 5
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": False,
+        "slots": 21,
+    }
+
+
+def test_apply_server_slots_previous_slots_ignores_unapplied_extra(
+    db: Session, regular_user: User
+) -> None:
+    server = Server(
+        name=f"slot-prev-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-prev-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    addon = _slot_addon(db, extra_slots=5)
+    ent = _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+    shop_slot_service.apply_server_slots(db, server, 16)
+    ent.slots_applied = 0
+    db.commit()
+
+    result = shop_slot_service.apply_server_slots(db, server, 20)
+    assert result["previous_slots"] == 16
+    assert result["downgrade_warning"] is False
+
+
+def test_sync_server_slots_locks_server_row(db: Session) -> None:
+    from sqlalchemy import event
+
+    server = Server(
+        name=f"slot-lock-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-lock-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+
+    statements: list[str] = []
+
+    def _sammeln(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", _sammeln)
+    try:
+        shop_slot_service.sync_server_slots(db, server, base_slots=16)
+    finally:
+        event.remove(engine, "before_cursor_execute", _sammeln)
+
+    assert any("FOR UPDATE" in statement.upper() for statement in statements)
+
+
+@pytest.mark.parametrize("mit_vertrag", [False, True])
+def test_hoster_slots_preserve_extra_and_stay_stable(
+    db: Session, regular_user: User, mit_vertrag: bool
+) -> None:
+    """Hoster-Aufruf schreibt Basis plus Extras und merkt sie, auch bei Altstand."""
+    server = Server(
+        name=f"slot-hoster-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-hoster-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.flush()
+    if mit_vertrag:
+        order, item = _make_order_and_item(
+            db,
+            regular_user,
+            kind="plan",
+            game_type="palworld",
+            name="Palworld",
+            slots=16,
+            server_id=server.id,
+        )
+        db.add(
+            ShopEntitlement(
+                user_id=regular_user.id,
+                order_id=order.id,
+                order_item_id=item.id,
+                kind="server",
+                label="Palworld",
+                slots=16,
+                server_id=server.id,
+                status="active",
+                provisioning_status="ready",
+            )
+        )
+    addon = _slot_addon(db, extra_slots=5)
+    db.add(addon)
+    db.flush()
+    ent = _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+    # Altstand: die Konfiguration traegt bereits Basis + Extra, der Merker steht.
+    shop_slot_service.apply_server_slots(db, server, 21)
+    ent.slots_applied = 5
+    db.commit()
+
+    hoster_service_lifecycle._apply_slots_on_server(db, server.id, 16)
+    db.commit()
+    db.refresh(ent)
+    assert shop_slot_service._applied_slots(db, server) == 21
+    assert shop_slot_service.read_configured_slots(db, server) == 21
+    assert ent.slots_applied == 5
+
+    hoster_service_lifecycle._apply_slots_on_server(db, server.id, 16)
+    db.commit()
+    assert shop_slot_service._applied_slots(db, server) == 21
+    assert shop_slot_service.read_configured_slots(db, server) == 21
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": False,
+        "slots": 21,
+    }
+
+    ent.status = "revoked"
+    db.commit()
+    assert shop_slot_service.reconcile_server_slots(db, server.id) == {
+        "changed": True,
+        "slots": 16,
+    }
+    assert shop_slot_service._applied_slots(db, server) == 16
+
+
+def test_fulfillment_slots_preserve_extra_and_stay_stable(
+    db: Session, regular_user: User, owner_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fulfillment schreibt Basis plus vorhandene Extras und merkt sie."""
+    from types import SimpleNamespace
+
+    from services import server_provisioning_service
+    from services.server_provisioning_service import ProvisioningResult
+
+    server = Server(
+        name=f"slot-fulfil-{uuid4().hex[:6]}",
+        game_type="palworld",
+        install_dir=f"/tmp/slot-fulfil-{uuid4().hex[:6]}",
+        status="stopped",
+    )
+    db.add(server)
+    db.commit()
+    addon = _slot_addon(db, extra_slots=5)
+    ent_addon = _attach_addon_entitlement(db, regular_user, addon, server_id=server.id)
+
+    order, item = _make_order_and_item(
+        db, regular_user, kind="plan", game_type="palworld", name="Palworld", slots=16
+    )
+    ent = ShopEntitlement(
+        user_id=regular_user.id,
+        order_id=order.id,
+        order_item_id=item.id,
+        kind="server",
+        label="Palworld",
+        slots=16,
+        status="active",
+        provisioning_status="pending",
+    )
+    db.add(ent)
+    db.commit()
+
+    monkeypatch.setattr(
+        server_provisioning_service,
+        "provision_server",
+        lambda *args, **kwargs: ProvisioningResult(
+            server=server,
+            task=SimpleNamespace(id=1),
+            postgres_credentials=[],
+        ),
+    )
+
+    shop_fulfillment_service._sync_server_entitlement(
+        db, ent, origin="system", correlation_id=str(uuid4())
+    )
+    db.refresh(ent)
+    db.refresh(ent_addon)
+    assert ent.server_id == server.id
+    assert shop_slot_service._applied_slots(db, server) == 21
+    assert shop_slot_service.read_configured_slots(db, server) == 21
+    assert ent_addon.slots_applied == 5
+
+    # Wiederholtes Abgleichen waechst nicht und legt nichts doppelt.
+    assert shop_server_apply_service.reconcile_server(db, server.id)["changed"] is False
+    assert shop_server_apply_service.reconcile_server(db, server.id)["changed"] is False
+    assert shop_slot_service._applied_slots(db, server) == 21
+    assert shop_slot_service.read_configured_slots(db, server) == 21
 
 
 # ── Fund 9: Monitoring-Add-ons wirken auch bei Pass AUS ────────────────────

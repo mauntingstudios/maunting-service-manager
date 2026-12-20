@@ -216,7 +216,9 @@ def apply_server_slots(
             f"Spieler-Slots muessen zwischen {players.min} und {players.max} liegen"
         )
 
-    previous_slots = read_configured_slots(db, server)
+    # Vergleich mit dem tatsaechlich in der Konfiguration stehenden Wert, nicht
+    # mit dem effektiven Gesamtwert samt noch nicht angewandter Extras.
+    previous_slots = _applied_slots(db, server)
     target = players.configTarget
     slot_text = str(int(slots))
 
@@ -258,6 +260,37 @@ def apply_server_slots(
         "downgrade_warning": bool(previous_slots is not None and slots < previous_slots),
         "restart_required": server.status == "running",
     }
+
+
+def sync_server_slots(
+    db: Session,
+    server: Server,
+    *,
+    base_slots: int,
+    commit_env: bool = True,
+) -> tuple[EffektiveSlots, dict[str, int | str | bool | None]]:
+    """Schreibt Basis plus gebuchte Extra-Slots und merkt sie als angewandt.
+
+    Die eine Stelle fuer Admin, Hoster und Fulfillment: die uebergebene Basis
+    zaehlt nie die schon angewandten Extras falsch mit, aktive Slot-Add-ons
+    kommen oben drauf, danach steht ``slots_applied`` je Zeile fest. Die
+    Serverzeile wird wie im Abgleich gesperrt, damit parallele Aufrufe
+    Konfiguration und Merker nicht gegeneinander ueberschreiben.
+    """
+    locked = (
+        db.query(Server)
+        .filter(Server.id == server.id)
+        .with_for_update()
+        .first()
+    )
+    if locked is None:
+        raise SlotConfigurationError("Server nicht gefunden")
+    server = locked
+    stand = effektive_slots(db, server, basis_override=base_slots)
+    ziel = int(stand.gesamt if stand.gesamt is not None else base_slots)
+    result = apply_server_slots(db, server, ziel, commit_env=commit_env)
+    mark_slot_addons_applied(db, server.id)
+    return stand, result
 
 
 def _reconcile_slots(

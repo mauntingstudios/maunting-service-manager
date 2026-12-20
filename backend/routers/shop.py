@@ -1778,15 +1778,13 @@ def update_server_slots(
     if server is None:
         raise HTTPException(status_code=404, detail="Server nicht gefunden")
 
-    stand = shop_slot_service.effektive_slots(
-        db, server, basis_override=payload.slots
-    )
-    ziel_slots = int(stand.gesamt if stand.gesamt is not None else payload.slots)
     try:
-        result = shop_slot_service.apply_server_slots(db, server, ziel_slots)
+        stand, result = shop_slot_service.sync_server_slots(
+            db, server, base_slots=payload.slots
+        )
     except shop_slot_service.SlotConfigurationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    shop_slot_service.mark_slot_addons_applied(db, server.id)
+    ziel_slots = int(result["slots"])
 
     active_ent = (
         db.query(ShopEntitlement)

@@ -520,8 +520,11 @@ def _sync_server_entitlement(
 
                         if shop_slot_service.get_blueprint_players(item.game_type) is not None:
                             try:
-                                shop_slot_service.apply_server_slots(
-                                    db, result.server, ent.slots, commit_env=False
+                                shop_slot_service.sync_server_slots(
+                                    db,
+                                    result.server,
+                                    base_slots=ent.slots,
+                                    commit_env=False,
                                 )
                             except shop_slot_service.SlotConfigurationError:
                                 logger.warning(

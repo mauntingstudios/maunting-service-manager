@@ -680,7 +680,9 @@ def _apply_slots_on_server(db: Session, server_id: int | None, slots: int | None
     if server is None:
         return
     try:
-        shop_slot_service.apply_server_slots(db, server, slots, commit_env=False)
+        shop_slot_service.sync_server_slots(
+            db, server, base_slots=slots, commit_env=False
+        )
     except shop_slot_service.SlotConfigurationError as exc:
         raise HosterConfigurationError(str(exc)) from exc
 
