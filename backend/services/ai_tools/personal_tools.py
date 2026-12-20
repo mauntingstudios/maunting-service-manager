@@ -555,7 +555,7 @@ def _notes_tool_definitions() -> list[dict]:
             {
                 "action": {
                     "type": "string",
-                    "maxLength": 500,
+                    "maxLength": 2000,
                     "description": "In natürlicher Sprache.",
                 },
                 "server_id": {
