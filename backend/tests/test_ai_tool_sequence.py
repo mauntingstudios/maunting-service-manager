@@ -802,7 +802,7 @@ async def test_an_autonomous_action_runs_immediately_and_is_reported_as_such(
     executed: list[int] = []
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: executed.append(server_id)
+        lambda server_id, _db, name=None, user=None: executed.append(server_id)
         or type("B", (), {"id": 99})(),
     )
     provider = _provider(db)
@@ -881,7 +881,7 @@ async def test_an_executed_action_leaves_a_trace_the_next_turn_can_see(
     db.commit()
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: type("B", (), {"id": 99})(),
+        lambda server_id, _db, name=None, user=None: type("B", (), {"id": 99})(),
     )
 
     provider = _provider(db)
@@ -990,7 +990,7 @@ async def test_a_second_write_round_follows_an_executed_action(
     db.commit()
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: type("B", (), {"id": 99})(),
+        lambda server_id, _db, name=None, user=None: type("B", (), {"id": 99})(),
     )
     monkeypatch.setattr(
         "services.server_action_service.request_lifecycle_operation",

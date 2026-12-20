@@ -222,15 +222,18 @@ def test_ein_einmaliger_termin_ohne_zone_meint_die_der_aufgabe(db: Session) -> N
     einzigen Planart zu ignorieren, die einen vollstaendigen Zeitpunkt nennt,
     waere die unerwartetste Stelle fuer eine Ausnahme.
     """
-    from datetime import timezone as tz
+    from datetime import datetime, timezone as tz
+
+    jetzt = datetime.now(tz.utc)
+    # Naechster 20. Dezember in der Zukunft: im Dezember ist Europe/Berlin immer UTC+1.
+    jahr = jetzt.year + 1 if (jetzt.month, jetzt.day) >= (12, 20) else jetzt.year
 
     user = _benutzer(db, "zonelos", "ai.tasks.manage")
     aufgabe = ai_task_service.anlegen(db, user=user, felder={
-        **TAEGLICH, "plan_kind": "once", "once_at": "2026-12-20T08:00",
+        **TAEGLICH, "plan_kind": "once", "once_at": f"{jahr}-12-20T08:00",
     })
-    # Dezember: Berlin ist UTC+1.
-    assert ai_task_service.utc(aufgabe.once_at) == __import__("datetime").datetime(
-        2026, 12, 20, 7, 0, tzinfo=tz.utc
+    assert ai_task_service.utc(aufgabe.once_at) == datetime(
+        jahr, 12, 20, 7, 0, tzinfo=tz.utc
     )
 
 

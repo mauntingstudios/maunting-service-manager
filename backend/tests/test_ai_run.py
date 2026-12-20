@@ -301,7 +301,7 @@ async def test_the_run_continues_after_the_human_confirms(
     conversation = _conversation(db, regular_user)
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: type("B", (), {"id": 99})(),
+        lambda server_id, _db, name=None, user=None: type("B", (), {"id": 99})(),
     )
     _fake_stream(monkeypatch, [[_backup_aufruf(server)]])
 
@@ -384,7 +384,7 @@ async def test_a_run_is_not_woken_while_a_second_proposal_is_still_open(
 
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: type("B", (), {"id": 99})(),
+        lambda server_id, _db, name=None, user=None: type("B", (), {"id": 99})(),
     )
     erster = db.query(AiActionProposal).filter(
         AiActionProposal.tool_name == "propose_backup"
@@ -424,7 +424,7 @@ async def test_an_autonomous_action_does_not_park_the_run(
     db.commit()
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: type("B", (), {"id": 99})(),
+        lambda server_id, _db, name=None, user=None: type("B", (), {"id": 99})(),
     )
     provider = _provider(db)
     conversation = _conversation(db, regular_user)
@@ -508,7 +508,7 @@ async def test_a_run_never_stays_stuck_on_running_when_the_quota_runs_out(
     conversation = _conversation(db, regular_user)
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: type("B", (), {"id": 99})(),
+        lambda server_id, _db, name=None, user=None: type("B", (), {"id": 99})(),
     )
     _fake_stream(monkeypatch, [[_backup_aufruf(server)]])
 
@@ -1493,7 +1493,7 @@ async def test_a_superseded_run_performs_no_write_actions(
     conversation = _conversation(db, regular_user)
     monkeypatch.setattr(
         "services.backup_orchestrator.create_server_backup",
-        lambda server_id, _db, name=None: type("B", (), {"id": 99})(),
+        lambda server_id, _db, name=None, user=None: type("B", (), {"id": 99})(),
     )
 
     stand = {"abgeloest": False}
