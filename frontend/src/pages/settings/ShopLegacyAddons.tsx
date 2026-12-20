@@ -7,7 +7,7 @@ import {
   type ShopLegacyAddon,
 } from '@/api/shop'
 import { useHasPermission } from '@/hooks/useHasPermission'
-import { umfangFuerKategorie } from '@/shop/addonUmfang'
+import { addonKategorieLabelKey, umfangFuerKategorie } from '@/shop/addonUmfang'
 import { toast } from '@/stores/toastStore'
 import { shopFehlerText } from '@/shop/fehler'
 
@@ -78,24 +78,8 @@ export function ShopLegacyAddons() {
     }
   }
 
-  const kategorieLabel = (category: ShopAddonCategory) => {
-    switch (category) {
-      case 'ai_quota':
-        return t('settings.shop.addons.katAiQuota')
-      case 'slots':
-        return t('settings.shop.addons.katSlots')
-      case 'backups':
-        return t('settings.shop.addons.katBackups')
-      case 'disk':
-        return t('settings.shop.addons.katDisk')
-      case 'vault':
-        return t('settings.shop.addons.katVault')
-      case 'storage':
-        return t('settings.shop.addons.katStorage')
-      case 'role':
-        return t('settings.shop.addons.katRole')
-    }
-  }
+  const kategorieLabel = (category: ShopAddonCategory) =>
+    t(addonKategorieLabelKey(category))
 
   const kategorieOptionen = KATEGORIEN.map((kat) => ({
     value: kat,
