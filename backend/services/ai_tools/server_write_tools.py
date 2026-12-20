@@ -490,6 +490,21 @@ _PROPOSE_SERVER_REPAIR = _server_function(
             ["action", *_RATIONALE_REQUIRED],
         )
 
+_PROPOSE_GUARDIAN_INCIDENT_DELETE = _server_function(
+    "propose_guardian_incident_delete",
+    "Loescht einen Guardian-Vorfall dieses Servers dauerhaft samt Zustell-, KI-Notiz- "
+    "und Reparatureintraegen. Destruktiv — immer mit Bestaetigung, auch im autonomen Modus.",
+    {
+        "incident_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Kennung des Guardian-Vorfalls (aus read_guardian_incidents).",
+        },
+        **_RATIONALE_SCHEMA,
+    },
+    ["incident_id", *_RATIONALE_REQUIRED],
+)
+
 MODPACK_DEFINITIONEN = [_PROPOSE_MODPACK_INSTALL]
 SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_SERVER_LIFECYCLE,
@@ -508,13 +523,14 @@ SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_MOD_DELETE,
     _PROPOSE_SERVER_REPAIR,
     _PROPOSE_GUARDIAN_TUNING,
+    _PROPOSE_GUARDIAN_INCIDENT_DELETE,
     _PROPOSE_RESTART_SCHEDULE_SET,
     _PROPOSE_BACKUP_SCHEDULE_SET,
     _PROPOSE_FILE_DELETE,
     _PROPOSE_DATABASE_CHANGE,
 ]
 
-DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_BATCH_INSTALL, _PROPOSE_MOD_DELETE, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_MAINTENANCE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_REPAIR]
+DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_INCIDENT_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_BATCH_INSTALL, _PROPOSE_MOD_DELETE, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_MAINTENANCE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_REPAIR]
 
 werkzeug(
     _PROPOSE_BACKUP,
@@ -604,6 +620,17 @@ werkzeug(
     hinweis="Stellt die Schwellen des Autopiloten ein.",
     vorschlag=vorschlag_server("propose_guardian_tuning"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_guardian_tuning"),
+)
+
+werkzeug(
+    _PROPOSE_GUARDIAN_INCIDENT_DELETE,
+    art="server_write",
+    recht="server.start",
+    angebot=("ai.monitoring.manage", "server.start"),
+    immer_bestaetigen=True,
+    hinweis="Loescht einen Guardian-Vorfall dieses Servers nach Bestaetigung.",
+    vorschlag=vorschlag_server("propose_guardian_incident_delete"),
+    ausfuehren=ausfuehrung_aus_tabelle("propose_guardian_incident_delete"),
 )
 
 werkzeug(

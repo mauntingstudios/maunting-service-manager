@@ -205,6 +205,7 @@ def test_die_sperre_ist_ausgeschrieben() -> None:
         "propose_blueprint_delete",
         "propose_file_delete",
         "propose_backup_restore",
+        "propose_guardian_incident_delete",
         # Rollen
         "propose_role_delete",
         # Teams (Loeschen und Entfernen fragen immer, auch im autonomen Modus)

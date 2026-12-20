@@ -99,7 +99,7 @@ MENGEN = {
         "propose_config_patch", "propose_config_set", "propose_config_update",
         "propose_database_change", "propose_email_send", "propose_file_delete",
         "propose_frontend_action", "propose_frontend_settings",
-        "propose_guardian_tuning", "propose_hoster_integration", "propose_hoster_product",
+        "propose_guardian_incident_delete", "propose_guardian_tuning", "propose_hoster_integration", "propose_hoster_product",
         "propose_mod_batch_install", "propose_mod_delete", "propose_mod_install", "propose_mod_toggle", "propose_modpack_install",
         "propose_monitoring_alert_channel", "propose_monitoring_incident", "propose_monitoring_status_page", "propose_monitoring_target",
         "propose_news_upsert", "propose_note_create", "propose_note_delete", "propose_note_update",
@@ -115,7 +115,7 @@ MENGEN = {
     ],
     "ALWAYS_CONFIRM_TOOLS": [
         "propose_ai_tarif_role", "propose_backup_restore", "propose_blueprint_delete",
-        "propose_file_delete", "propose_hoster_integration", "propose_hoster_product",
+        "propose_file_delete", "propose_guardian_incident_delete", "propose_hoster_integration", "propose_hoster_product",
         "propose_monitoring_alert_channel", "propose_monitoring_incident", "propose_monitoring_status_page", "propose_monitoring_target",
         "propose_operator_maintenance", "propose_pass_plan_upsert", "propose_role_delete", "propose_secret_rotation", "propose_server_delete",
         "propose_server_maintenance", "propose_server_reinstall", "propose_server_wipe", "propose_shop_addon_upsert",
@@ -233,18 +233,17 @@ MENGEN = {
     ],
 }
 
-# Stand 20.12.2026: Monitoring-KI-Werkzeuge ergaenzt (`read_monitoring_overview`,
-# `propose_monitoring_status_page`, `propose_monitoring_incident`,
-# `propose_monitoring_target`, `propose_monitoring_alert_channel`).
+# Stand 20.12.2026: Vorfall-Loeschen ergaenzt (`propose_monitoring_incident` action=delete,
+# `propose_guardian_incident_delete`).
 KATALOG = [
-    (False, False, "off", 152, "019262a679653804e12ec56d46d4f9ca50bfd26c651194dac1944c8ed31c7e04"),
-    (False, False, "review", 152, "12b5df3d9a17ecfc3135fa81f04684d59915c275b663c63a01d62b1c2de36023"),
-    (False, True, "off", 154, "45a4a2b2ce49be76a7419b69ab09e3c9f2e55cc69a0c4600db8c4db6514fd76a"),
-    (False, True, "review", 154, "bb14eaa1483e301697cf5fdbb3322e5d18650822a78125373426e33fb18cc640"),
-    (True, False, "off", 154, "1888cdd31d638dcc6f2a28bc38088be6fbc5d3177a19222011b70a6306b05e1a"),
-    (True, False, "review", 154, "a9c0dd07ec458c5e9a3159e4bf3fd8879accda9cea1e6b6899a23a91de053652"),
-    (True, True, "off", 156, "6577a4e06cd3ec311a9be0a95a73c0d27df679e26fe131ca49305fa05d457558"),
-    (True, True, "review", 156, "76c03f838e67fa6be42f06dfe30e5eff36cd5cdb2d8fb929f639de47d3846604"),
+    (False, False, "off", 153, "a643d6ca34a598099f636157c37abd811a0f8283f7aab7f344b65311ed2bf837"),
+    (False, False, "review", 153, "e8836b80c0fd7f87a82c8e5e4a6f5981088ac38db7bcc7b29ebffd98d20661f0"),
+    (False, True, "off", 155, "0ef547719f6b89825e4c30aa74fe86d4ae4c2fecdd537b916e68d5db5ff3c4b9"),
+    (False, True, "review", 155, "e76014e9e2ab5e24c10f453b301a8e7fa73e3c584240b4f7d31fcb8727fa530f"),
+    (True, False, "off", 155, "0350bf335f7c4114480b62a2925884960b97d398a2be5413c7ae7d822a99a7ee"),
+    (True, False, "review", 155, "82793403881e213776dff1f01b01ffc1698124ea08cbb12a42c688dcec8b3f94"),
+    (True, True, "off", 157, "9a1270991dc43f94516b268554aa2851e626e557656bc91be9ea934a148cb94b"),
+    (True, True, "review", 157, "bf1ef68961b7bedb01ece8b59279ccd46441e376fefe98aa5bb9195797a1768e"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -354,4 +353,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 159
+    assert len(registry.WERKZEUGE) == 160

@@ -472,3 +472,42 @@ def ingest_incidents_and_ack(
 
     return acknowledged
 
+
+def delete_incident(db: Session, incident: Incident) -> dict[str, Any]:
+    """Loescht einen Guardian-Vorfall samt abhaengigen Zustell-, KI-Notiz- und Reparaturzeilen."""
+    from models import AiGuardianNotice, AiGuardianRepair, MonitoringStatusIncident
+
+    summary: dict[str, Any] = {
+        "id": incident.id,
+        "uuid": incident.uuid,
+        "server_id": incident.server_id,
+        "title": incident.title,
+        "type": incident.type,
+        "status": incident.status,
+        "deleted": True,
+    }
+    (
+        db.query(GuardianIncidentDelivery)
+        .filter(GuardianIncidentDelivery.incident_id == incident.id)
+        .delete(synchronize_session=False)
+    )
+    (
+        db.query(AiGuardianNotice)
+        .filter(AiGuardianNotice.incident_id == incident.id)
+        .delete(synchronize_session=False)
+    )
+    (
+        db.query(AiGuardianRepair)
+        .filter(AiGuardianRepair.incident_id == incident.id)
+        .delete(synchronize_session=False)
+    )
+    (
+        db.query(MonitoringStatusIncident)
+        .filter(MonitoringStatusIncident.source_incident_id == incident.id)
+        .update({MonitoringStatusIncident.source_incident_id: None}, synchronize_session=False)
+    )
+    db.delete(incident)
+    db.flush()
+    return summary
+
+

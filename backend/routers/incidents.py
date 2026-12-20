@@ -4,12 +4,13 @@ from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from database import get_db
-from dependencies import get_current_user, require_server_permission
+from dependencies import get_current_user, require_server_permission, verify_csrf
 from models import AiGuardianNotice, AiRun, Incident, User
+from services import audit_service, guardian_incident_service
 from services.change_timeline_service import log_change_event
 
 router = APIRouter(prefix="/api/servers/{server_id}/incidents", tags=["incidents"])
@@ -135,3 +136,49 @@ def resolve_incident(
 
     db.commit()
     return {"ok": True}
+
+
+@router.delete(
+    "/{inc_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(verify_csrf)],
+)
+def delete_incident(
+    server_id: int,
+    inc_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    require_server_permission(user, server_id, db, "server.start")
+    incident = (
+        db.query(Incident)
+        .filter(Incident.id == inc_id, Incident.server_id == server_id)
+        .first()
+    )
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident nicht gefunden")
+
+    deleted = guardian_incident_service.delete_incident(db, incident)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="guardian.incident.delete",
+        target_type="incident",
+        target_id=deleted["id"],
+        details={
+            "server_id": server_id,
+            "incident_uuid": deleted["uuid"],
+            "type": deleted["type"],
+            "status": deleted["status"],
+        },
+        commit=False,
+    )
+    log_change_event(
+        db,
+        server_id,
+        "recovery",
+        f"Incident '{deleted['title']}' gelöscht.",
+        commit=False,
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

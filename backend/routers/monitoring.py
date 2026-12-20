@@ -1179,6 +1179,36 @@ def add_status_incident_update(
     return monitoring_status_incident_service.incident_to_dict(db, incident)
 
 
+@router.delete(
+    "/incidents/{incident_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(verify_csrf)],
+)
+def delete_status_incident(
+    incident_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    incident = _load_incident_for_user(db, user, incident_id)
+    deleted = monitoring_status_incident_service.delete_incident(db, incident)
+    audit_service.record_privileged_action(
+        db,
+        user_id=user.id,
+        action="monitoring.incident.delete",
+        target_type="monitoring_status_incident",
+        target_id=deleted["id"],
+        details={
+            "scope": deleted["scope"],
+            "title": deleted["title"],
+            "status": deleted["status"],
+            "is_automatic": deleted["is_automatic"],
+        },
+        commit=False,
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 # ── Alarmkanaele (Phase 4.4) ────────────────────────────────────────────────
 
 

@@ -546,3 +546,9 @@ export function addIncidentUpdate(
     body: JSON.stringify(payload),
   })
 }
+
+export function deleteIncident(incidentId: number): Promise<void> {
+  return api<void>(`/monitoring/incidents/${incidentId}`, {
+    method: 'DELETE',
+  })
+}

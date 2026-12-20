@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import {
   Badge,
   Button,
@@ -16,12 +16,15 @@ import { SanitizedApiError } from '@/api/client'
 import {
   addIncidentUpdate,
   createIncident,
+  deleteIncident,
   listIncidents,
   type MonitoringIncident,
   type MonitoringIncidentImpact,
   type MonitoringIncidentStatus,
   type MonitoringScope,
 } from '@/api/monitoring'
+import { useHasPermission } from '@/hooks/useHasPermission'
+import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 import { formatZeitpunkt } from '@/lib/format'
 
@@ -226,7 +229,11 @@ export function IncidentsSection({ scope }: { scope: MonitoringScope }) {
   const [loadError, setLoadError] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const [updateTarget, setUpdateTarget] = useState<MonitoringIncident | null>(null)
+  const [deletingId, setDeletingId] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const canManage = useHasPermission(
+    scope === 'operator' ? 'monitoring.operator.manage' : 'monitoring.status_page.manage',
+  )
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -280,6 +287,26 @@ export function IncidentsSection({ scope }: { scope: MonitoringScope }) {
       toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.incidents.saveFailed'))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleDelete = async (incident: MonitoringIncident) => {
+    const ok = await confirm({
+      title: t('monitoring.incidents.deleteTitle'),
+      message: t('monitoring.incidents.deleteMessage', { title: incident.title }),
+      confirmText: t('common.delete'),
+      danger: true,
+    })
+    if (!ok) return
+    setDeletingId(incident.id)
+    try {
+      await deleteIncident(incident.id)
+      toast.success(t('monitoring.incidents.deleted'))
+      await load()
+    } catch (err: unknown) {
+      toast.error(err instanceof SanitizedApiError ? err.message : t('monitoring.incidents.deleteFailed'))
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -338,14 +365,30 @@ export function IncidentsSection({ scope }: { scope: MonitoringScope }) {
                     <p className="text-sm text-on-surface-variant">{incident.summary}</p>
                   )}
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setUpdateTarget(incident)}
-                >
-                  {t('monitoring.incidents.updateAction')}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setUpdateTarget(incident)}
+                    disabled={deletingId === incident.id}
+                  >
+                    {t('monitoring.incidents.updateAction')}
+                  </Button>
+                  {canManage && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="text-status-destructive"
+                      onClick={() => void handleDelete(incident)}
+                      disabled={deletingId === incident.id}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {t('common.delete')}
+                    </Button>
+                  )}
+                </div>
               </div>
               {incident.updates.length > 0 && (
                 <ol className="mt-3 space-y-1.5 border-l-2 border-outline-variant/40 pl-3 text-xs">

@@ -6,6 +6,7 @@ import { GuardianTab } from "./GuardianTab";
 import { GuardianBadge, getGuardianDisplayState } from "./GuardianBadge";
 import { GuardianQuarantineBanner } from "./GuardianQuarantineBanner";
 import * as client from "@/api/client";
+import { useConfirmStore } from "@/stores/confirmStore";
 import { usePermissionsStore } from "@/stores/permissionsStore";
 import type { Server, GuardianIncident, GuardianIncidentAi } from "@/types";
 
@@ -681,6 +682,82 @@ describe("Guardian UI Components", () => {
       expect(
         screen.getByText(i18n.t("servers.guardian.tab.overviewTitle")),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe("Vorfall loeschen", () => {
+    const incident: GuardianIncident = {
+      id: 7,
+      title: "Autopilot: crash_loop",
+      description: "Server beendet sich sofort",
+      type: "crash_loop",
+      status: "resolved",
+      fingerprint: "fp-del-7",
+      created_at: "2026-12-20T01:00:00Z",
+      resolved_at: "2026-12-20T01:05:00Z",
+      attempts: [],
+    };
+
+    beforeEach(() => {
+      useConfirmStore.setState({ pending: null });
+      usePermissionsStore.setState({
+        me: {
+          is_owner: false,
+          role_id: 2,
+          role_name: "user",
+          global_keys: [],
+          server_keys: { "1": ["server.view"] },
+        },
+        isLoading: false,
+      });
+      vi.mocked(client.api).mockImplementation(async (url, opts) => {
+        if (url === "/servers/1/incidents" && !opts?.method) return [incident];
+        if (url === "/servers/1/guardian/overrides") return { overrides: {}, origin: null };
+        if (url === "/servers/1/incidents/7" && opts?.method === "DELETE") return undefined;
+        throw new Error(`Unerwartet: ${opts?.method ?? "GET"} ${url}`);
+      });
+    });
+
+    it("blendet den Loeschen-Knopf ohne server.start aus", async () => {
+      render(
+        <MemoryRouter>
+          <GuardianTab server={mockServerGuardianEnabled} />
+        </MemoryRouter>,
+      );
+      expect(await screen.findByText("Autopilot: crash_loop")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: i18n.t("common.delete") })).toBeNull();
+    });
+
+    it("zeigt den Loeschen-Knopf mit server.start und prueft die Sicherheitsabfrage", async () => {
+      usePermissionsStore.setState({
+        me: {
+          is_owner: false,
+          role_id: 2,
+          role_name: "user",
+          global_keys: [],
+          server_keys: { "1": ["server.view", "server.start"] },
+        },
+        isLoading: false,
+      });
+      render(
+        <MemoryRouter>
+          <GuardianTab server={mockServerGuardianEnabled} />
+        </MemoryRouter>,
+      );
+      const delBtn = await screen.findByRole("button", { name: i18n.t("common.delete") });
+      // Abbrechen -> kein DELETE
+      fireEvent.click(delBtn);
+      expect(useConfirmStore.getState().pending?.danger).toBe(true);
+      useConfirmStore.getState().resolve(false);
+      await waitFor(() => expect(useConfirmStore.getState().pending).toBeNull());
+      expect(client.api).not.toHaveBeenCalledWith("/servers/1/incidents/7", { method: "DELETE" });
+
+      // Bestaetigen -> DELETE aufgerufen
+      fireEvent.click(delBtn);
+      useConfirmStore.getState().resolve(true);
+      await waitFor(() => {
+        expect(client.api).toHaveBeenCalledWith("/servers/1/incidents/7", { method: "DELETE" });
+      });
     });
   });
 });

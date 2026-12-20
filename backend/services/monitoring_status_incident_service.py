@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from models import (
     Incident,
+    MonitoringAlertDelivery,
     MonitoringStatusIncident,
     MonitoringStatusIncidentUpdate,
     MonitoringTarget,
@@ -322,3 +323,33 @@ def add_incident_update(
     db.add(update)
     db.flush()
     return update
+
+
+def delete_incident(
+    db: Session,
+    incident: MonitoringStatusIncident,
+) -> dict:
+    """Loescht einen Statusvorfall samt Timeline-Updates und loest Lieferverweise."""
+    summary = {
+        "id": incident.id,
+        "uuid": incident.uuid,
+        "scope": incident.scope,
+        "title": incident.title,
+        "status": incident.status,
+        "impact": incident.impact,
+        "is_automatic": bool(incident.is_automatic),
+        "deleted": True,
+    }
+    (
+        db.query(MonitoringStatusIncidentUpdate)
+        .filter(MonitoringStatusIncidentUpdate.incident_id == incident.id)
+        .delete(synchronize_session=False)
+    )
+    (
+        db.query(MonitoringAlertDelivery)
+        .filter(MonitoringAlertDelivery.status_incident_id == incident.id)
+        .update({MonitoringAlertDelivery.status_incident_id: None}, synchronize_session=False)
+    )
+    db.delete(incident)
+    db.flush()
+    return summary

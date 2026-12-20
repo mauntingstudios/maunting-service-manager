@@ -73,6 +73,7 @@ from services.ai_proposals.server_proposals import (
     _mod_delete_payload,
     _server_repair_payload,
     _guardian_tuning_payload,
+    _guardian_incident_delete_payload,
     _restart_schedule_payload,
     _backup_schedule_payload,
     _file_delete_payload,
@@ -92,6 +93,7 @@ from services.ai_proposals.server_proposals import (
     _ausfuehren_mod_delete,
     _ausfuehren_server_repair,
     _ausfuehren_guardian_tuning,
+    _ausfuehren_guardian_incident_delete,
     _ausfuehren_file_delete,
     _ausfuehren_server_create,
     _ausfuehren_blueprint_change,
@@ -437,6 +439,9 @@ def server_vorschlag(
         expected_revision = None
     elif tool_name == "propose_guardian_tuning":
         payload, preview = _guardian_tuning_payload(server, rest)
+        expected_revision = None
+    elif tool_name == "propose_guardian_incident_delete":
+        payload, preview = _guardian_incident_delete_payload(db, server, rest)
         expected_revision = None
     elif tool_name == "propose_restart_schedule_set":
         payload, preview = _restart_schedule_payload(server, rest)
@@ -919,6 +924,7 @@ _AUSFUEHRUNGEN: dict[str, Callable[[Session, _AusfuehrungsRahmen], _Ausgefuehrt]
     "propose_mod_delete": _ausfuehren_mod_delete,
     "propose_server_repair": _ausfuehren_server_repair,
     "propose_guardian_tuning": _ausfuehren_guardian_tuning,
+    "propose_guardian_incident_delete": _ausfuehren_guardian_incident_delete,
     "propose_restart_schedule_set": _ausfuehren_restart_schedule_set,
     "propose_backup_schedule_set": _ausfuehren_backup_schedule_set,
     "propose_file_delete": _ausfuehren_file_delete,

@@ -457,6 +457,12 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
             }
         if not (has_ai_mon and (has_op_mon or has_cust_srv)):
             verfuegbar.discard("propose_monitoring_target")
+    if "propose_guardian_incident_delete" in verfuegbar:
+        if (
+            not permission_service.has_global_permission(db, user, "ai.monitoring.manage")
+            or not permission_service.has_permission_anywhere(db, user, "server.start")
+        ):
+            verfuegbar.discard("propose_guardian_incident_delete")
     if not is_guardian_ai_enabled(db=db):
         verfuegbar -= GUARDIAN_TOOLS
 

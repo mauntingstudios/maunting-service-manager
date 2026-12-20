@@ -58,7 +58,7 @@ from services.panel_settings_service import (
 
 _SCOPES = ("customer", "operator")
 _STATUS_PAGE_ACTIONS = ("update", "set_domain", "verify_domain", "remove_domain")
-_INCIDENT_ACTIONS = ("create", "update")
+_INCIDENT_ACTIONS = ("create", "update", "delete")
 _TARGET_ACTIONS = ("create", "update", "delete")
 _CHANNEL_ACTIONS = ("create", "update", "delete", "test")
 
@@ -664,7 +664,7 @@ def propose_monitoring_incident_payload(
         )
     action = str(rest.get("action") or "").strip().lower()
     if action not in _INCIDENT_ACTIONS:
-        raise AiActionValidationError("'action' muss create oder update sein")
+        raise AiActionValidationError("'action' muss create, update oder delete sein")
 
     if action == "create":
         scope = _norm_scope(rest.get("scope"), required=True)
@@ -708,7 +708,7 @@ def propose_monitoring_incident_payload(
             preview["summary"] = redact_sensitive_text(req.summary)[:240]
         return payload, preview
 
-    # action == "update"
+    # action == "update" oder "delete"
     incident_id = _positive_int(rest.get("incident_id"), "incident_id")
     incident = db.get(MonitoringStatusIncident, incident_id)
     if incident is None:
@@ -719,6 +719,26 @@ def propose_monitoring_incident_payload(
     require_scope_access(db, user, incident.scope)
     if incident.scope == "customer" and incident.owner_user_id != user.id:
         raise AiActionValidationError("Statusvorfall nicht gefunden")
+
+    if action == "delete":
+        payload = {
+            "action": "delete",
+            "scope": incident.scope,
+            "incident_id": incident.id,
+        }
+        preview = {
+            "operation": "monitoring_incident",
+            "action": "delete",
+            "scope": incident.scope,
+            "incident_id": incident.id,
+            "title": redact_sensitive_text(incident.title)[:160],
+            "status": incident.status,
+            "impact": incident.impact,
+            "destructive": True,
+            "irreversible": True,
+            "restart_required": False,
+        }
+        return payload, preview
 
     raw_msg = rest.get("message")
     if raw_msg is None and rest.get("summary") is not None:
@@ -831,6 +851,33 @@ def ausfuehren_monitoring_incident(
         return _Ausgefuehrt(
             result=monitoring_status_incident_service.incident_to_dict(db, incident)
         )
+
+    if action == "delete":
+        incident_id = int(payload.get("incident_id") or 0)
+        incident = db.get(MonitoringStatusIncident, incident_id)
+        if incident is None:
+            raise AiActionStateError("AI_ACTION_TARGET_MISSING")
+        if incident.scope == "customer" and incident.owner_user_id != user.id:
+            raise AiActionStateError("AI_ACTION_ACCESS_REVOKED")
+        deleted = monitoring_status_incident_service.delete_incident(db, incident)
+        audit_service.record_privileged_action(
+            db,
+            user_id=user.id,
+            action="monitoring.incident.delete",
+            target_type="monitoring_status_incident",
+            target_id=deleted["id"],
+            details={
+                "scope": deleted["scope"],
+                "title": deleted["title"],
+                "status": deleted["status"],
+                "is_automatic": deleted["is_automatic"],
+            },
+            origin="ai",
+            correlation_id=rahmen.correlation_id,
+            commit=False,
+        )
+        db.flush()
+        return _Ausgefuehrt(result=deleted)
 
     raise AiActionValidationError("Unbekannte Vorfallaktion")
 

@@ -89,6 +89,7 @@ export const SCHREIBWERKZEUGE = [
   'propose_monitoring_incident',
   'propose_monitoring_target',
   'propose_monitoring_alert_channel',
+  'propose_guardian_incident_delete',
   'propose_blueprint_change',
   'propose_blueprint_delete',
   'propose_server_blueprint_switch',

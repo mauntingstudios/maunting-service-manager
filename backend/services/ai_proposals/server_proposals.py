@@ -1891,6 +1891,42 @@ def _guardian_tuning_payload(server: Server, arguments: dict) -> tuple[dict, dic
     }
     return payload, preview
 
+
+def _guardian_incident_delete_payload(
+    db: Session, server: Server, arguments: dict
+) -> tuple[dict, dict]:
+    """Nutzlast fuer `propose_guardian_incident_delete` — servergebunden und destruktiv."""
+    from models import Incident
+
+    unknown = sorted(set(arguments) - {"incident_id"})
+    if unknown:
+        raise AiActionValidationError(
+            f"Guardian-Vorfall-Werkzeug hat ungueltige Argumente: {', '.join(unknown)}"
+        )
+    raw_id = arguments.get("incident_id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id < 1:
+        raise AiActionValidationError("'incident_id' muss eine positive ganze Zahl sein")
+    incident = (
+        db.query(Incident)
+        .filter(Incident.id == raw_id, Incident.server_id == server.id)
+        .first()
+    )
+    if incident is None:
+        raise AiActionValidationError("Guardian-Vorfall nicht gefunden")
+    payload = {"incident_id": incident.id}
+    preview = {
+        "operation": "guardian_incident_delete",
+        "action": "delete",
+        "server_name": server.name,
+        "incident_id": incident.id,
+        "title": redact_sensitive_text(incident.title)[:128],
+        "status": incident.status,
+        "destructive": True,
+        "irreversible": True,
+        "restart_required": False,
+    }
+    return payload, preview
+
 def _aktuelle_restart_zeiten(server: Server) -> list[str]:
     """Die heute gesetzten festen Neustartzeiten — für die Vorher-Spalte der Karte."""
     roh = server.restart_times_utc or server.restart_time_utc or ""
@@ -3082,6 +3118,53 @@ def _ausfuehren_guardian_tuning(db: Session, rahmen: _AusfuehrungsRahmen) -> _Au
         incident_id=rahmen.guardian.incident_id if rahmen.guardian else None,
     )
     return _Ausgefuehrt(result=result)
+
+
+def _ausfuehren_guardian_incident_delete(
+    db: Session, rahmen: _AusfuehrungsRahmen
+) -> _Ausgefuehrt:
+    from models import Incident
+    from services import audit_service, guardian_incident_service
+    from services.change_timeline_service import log_change_event
+
+    if rahmen.server_id is None:
+        raise AiActionStateError("AI_ACTION_TARGET_MISSING")
+    raw_id = rahmen.payload.get("incident_id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id < 1:
+        raise AiActionStateError("AI_ACTION_PAYLOAD_INVALID")
+    incident = (
+        db.query(Incident)
+        .filter(Incident.id == raw_id, Incident.server_id == rahmen.server_id)
+        .first()
+    )
+    if incident is None:
+        raise AiActionStateError("AI_ACTION_TARGET_MISSING")
+    deleted = guardian_incident_service.delete_incident(db, incident)
+    audit_service.record_privileged_action(
+        db,
+        user_id=rahmen.active_user.id,
+        action="guardian.incident.delete",
+        target_type="incident",
+        target_id=deleted["id"],
+        details={
+            "server_id": rahmen.server_id,
+            "incident_uuid": deleted["uuid"],
+            "type": deleted["type"],
+            "status": deleted["status"],
+        },
+        origin="ai",
+        correlation_id=rahmen.correlation_id,
+        commit=False,
+    )
+    log_change_event(
+        db,
+        rahmen.server_id,
+        "recovery",
+        f"Incident '{deleted['title']}' über KI gelöscht.",
+        commit=False,
+    )
+    db.flush()
+    return _Ausgefuehrt(result=deleted)
 
 def _ausfuehren_file_delete(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
     result = _execute_file_delete(

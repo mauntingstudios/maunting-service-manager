@@ -9,10 +9,12 @@ import {
   Clock,
   Activity,
   SlidersHorizontal,
+  Trash2,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Server, GuardianIncident } from "../../types";
 import { api } from "@/api/client";
+import { confirm } from "@/stores/confirmStore";
 import { toast } from "@/stores/toastStore";
 import { useHasPermission } from "@/hooks/useHasPermission";
 import { getGuardianDisplayState } from "./GuardianBadge";
@@ -68,9 +70,11 @@ export const GuardianTab: React.FC<GuardianTabProps> = ({
   const [loading, setLoading] = useState(true);
   const [incidentError, setIncidentError] = useState(false);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const [overrides, setOverrides] = useState<GuardianOverrides | null>(null);
   const [resettingOverrides, setResettingOverrides] = useState(false);
   const canWriteConfig = useHasPermission("server.config.write", server.id);
+  const canStart = useHasPermission("server.start", server.id);
 
   const fetchIncidents = useCallback(async () => {
     setLoading(true);
@@ -145,6 +149,31 @@ export const GuardianTab: React.FC<GuardianTabProps> = ({
       toast.error(t("servers.guardian.tab.resolveError"));
     } finally {
       setResolvingId(null);
+    }
+  };
+
+  const handleDeleteIncident = async (incident: GuardianIncident) => {
+    const ok = await confirm({
+      title: t("servers.guardian.tab.deleteTitle"),
+      message: t("servers.guardian.tab.deleteMessage", { title: incident.title }),
+      confirmText: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletingId(incident.id);
+    try {
+      await api(`/servers/${server.id}/incidents/${incident.id}`, {
+        method: "DELETE",
+      });
+      toast.success(t("servers.guardian.tab.deletedSuccess"));
+      await fetchIncidents();
+      if (onRefreshServer) {
+        onRefreshServer();
+      }
+    } catch {
+      toast.error(t("servers.guardian.tab.deleteError"));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -449,20 +478,36 @@ export const GuardianTab: React.FC<GuardianTabProps> = ({
                       );
                     })()}
 
-                    {inc.status !== "resolved" && (
-                      <div className="flex justify-end pt-2 border-t border-outline-variant/20">
-                        <Button size="sm"
-                          onClick={() => void handleResolveIncident(inc)}
-                          disabled={resolvingId === inc.id}
-                          className="flex items-center gap-1.5"
-                        >
-                          {resolvingId === inc.id ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          )}
-                          {t("servers.guardian.tab.resolveAction")}
-                        </Button>
+                    {(inc.status !== "resolved" || canStart) && (
+                      <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-outline-variant/20">
+                        {canStart && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleDeleteIncident(inc)}
+                            disabled={deletingId === inc.id || resolvingId === inc.id}
+                            className="flex items-center gap-1.5 text-status-destructive"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            {t("common.delete")}
+                          </Button>
+                        )}
+                        {inc.status !== "resolved" && (
+                          <Button
+                            size="sm"
+                            onClick={() => void handleResolveIncident(inc)}
+                            disabled={resolvingId === inc.id || deletingId === inc.id}
+                            className="flex items-center gap-1.5"
+                          >
+                            {resolvingId === inc.id ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            )}
+                            {t("servers.guardian.tab.resolveAction")}
+                          </Button>
+                        )}
                       </div>
                     )}
                   </div>

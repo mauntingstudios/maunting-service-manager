@@ -390,4 +390,58 @@ describe('AiActionProposalCard', () => {
     expect(screen.getByText('Alt → Aktuelle Lage')).toBeInTheDocument()
     expect(screen.getByText('3 → 5')).toBeInTheDocument()
   })
+
+  it('requires destructive confirmation dialog for incident deletion proposals', async () => {
+    const guardianDeleteProposal: AiActionProposal = {
+      ...proposal,
+      id: 'proposal-guardian-del',
+      tool_name: 'propose_guardian_incident_delete',
+      preview: {
+        operation: 'guardian_incident_delete',
+        action: 'delete',
+        server_name: 'DayZ Main',
+        incident_id: 9,
+        title: 'Autopilot: crash_loop',
+        status: 'resolved',
+        destructive: true,
+        irreversible: true,
+      },
+      reason: 'Veralteten Fehlalarm bereinigen.',
+      expected_effect: 'Guardian-Vorfall wird endgültig gelöscht.',
+    }
+    const { unmount } = render(
+      <AiActionProposalCard proposal={guardianDeleteProposal} onChange={vi.fn()} />,
+    )
+    expect(screen.getByText('Autopilot-Vorfall löschen')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt ausführen' }))
+    expect(useConfirmStore.getState().pending?.danger).toBe(true)
+    await act(async () => useConfirmStore.getState().resolve(false))
+    expect(aiApi.confirmAction).not.toHaveBeenCalled()
+    unmount()
+
+    const monitoringDeleteProposal: AiActionProposal = {
+      ...proposal,
+      id: 'proposal-mon-del',
+      server_id: null,
+      tool_name: 'propose_monitoring_incident',
+      preview: {
+        operation: 'monitoring_incident',
+        action: 'delete',
+        scope: 'operator',
+        incident_id: 14,
+        title: 'Testvorfall',
+        status: 'resolved',
+        impact: 'minor',
+        destructive: true,
+        irreversible: true,
+      },
+      reason: 'Testvorfall entfernen.',
+      expected_effect: 'Statusvorfall und Timeline werden entfernt.',
+    }
+    render(<AiActionProposalCard proposal={monitoringDeleteProposal} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt ausführen' }))
+    expect(useConfirmStore.getState().pending?.danger).toBe(true)
+    await act(async () => useConfirmStore.getState().resolve(false))
+    expect(aiApi.confirmAction).not.toHaveBeenCalled()
+  })
 })

@@ -216,6 +216,7 @@ const UNUMKEHRBAR: readonly string[] = [
   'propose_blueprint_delete',
   'propose_team_role_delete',
   'propose_team_member_remove',
+  'propose_guardian_incident_delete',
 ]
 
 const TOOL_ICONS: Record<string, ComponentType<{ className?: string }>> = {
@@ -240,6 +241,7 @@ const TOOL_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   propose_ai_tarif_role: ShieldCheck,
   propose_server_repair: Wrench,
   propose_guardian_tuning: SlidersHorizontal,
+  propose_guardian_incident_delete: Trash2,
   propose_file_delete: FileX,
   propose_database_change: Database,
   read_database: Database,

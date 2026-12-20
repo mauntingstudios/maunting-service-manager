@@ -945,6 +945,7 @@ GUARDIAN_HEILUNG_TOOLS = frozenset({
 GUARDIAN_TOOLS = frozenset({
     "read_guardian_incidents",
     "propose_guardian_tuning",
+    "propose_guardian_incident_delete",
 })
 
 

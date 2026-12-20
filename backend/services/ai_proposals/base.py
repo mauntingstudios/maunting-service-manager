@@ -143,6 +143,8 @@ def _permission_for(tool_name: str, payload: dict) -> tuple[str, ...]:
             else "server.monitoring.manage"
         )
         return ("ai.monitoring.manage", domain_perm)
+    if tool_name == "propose_guardian_incident_delete":
+        return ("ai.monitoring.manage", "server.start")
     if tool_name in WORKER_STEUERUNG:
         return ("ai.background.use",)
     if tool_name in SERVER_READ_TOOLS:
@@ -167,10 +169,23 @@ def _require_tool_permission(
             raise AiActionValidationError("MCP-Nutzung ist nicht erlaubt")
         return
 
-    if tool_name in {"propose_guardian_tuning", "read_guardian_incidents"}:
+    if tool_name in {
+        "propose_guardian_tuning",
+        "read_guardian_incidents",
+        "propose_guardian_incident_delete",
+    }:
         from services.ai_guardian_settings import is_guardian_ai_enabled
         if not is_guardian_ai_enabled(db=db):
             raise AiActionValidationError("Guardian-KI-Integration ist deaktiviert")
+
+    if tool_name == "propose_guardian_incident_delete":
+        if server_id is None:
+            raise AiActionValidationError("Server-ID fehlt")
+        if not permission_service.has_global_permission(db, user, "ai.monitoring.manage"):
+            raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        if not permission_service.has_server_permission(db, user, server_id, "server.start"):
+            raise AiActionValidationError("AI-Aktion ist nicht erlaubt")
+        return
 
     if tool_name in GLOBAL_READ_TOOLS:
         werkzeug = WERKZEUGE.get(tool_name)

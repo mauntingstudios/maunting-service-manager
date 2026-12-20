@@ -394,11 +394,12 @@ _PROPOSE_MONITORING_STATUS_PAGE = _function(
 
 _PROPOSE_MONITORING_INCIDENT = _function(
     "propose_monitoring_incident",
-    "Legt einen manuellen Statusvorfall an (action=create) oder ergänzt ein Update / "
-    "setzt den Status bis resolved (action=update) für Betreiber oder Kunde. "
+    "Legt einen manuellen Statusvorfall an (action=create), ergänzt ein Update / "
+    "setzt den Status bis resolved (action=update) oder löscht einen Statusvorfall "
+    "samt Timeline dauerhaft (action=delete) für Betreiber oder Kunde. "
     "Immer mit Bestätigung.",
     {
-        "action": {"type": "string", "enum": ["create", "update"]},
+        "action": {"type": "string", "enum": ["create", "update", "delete"]},
         "scope": {"type": "string", "enum": ["operator", "customer"]},
         "incident_id": {"type": "integer", "minimum": 1},
         "title": {"type": "string", "maxLength": 160},
@@ -520,7 +521,7 @@ werkzeug(
     recht_global=True,
     immer_bestaetigen=True,
     angebot=("ai.monitoring.manage", "monitoring.operator.manage", "monitoring.status_page.manage"),
-    hinweis="Legt einen Monitoring-Vorfall an oder aktualisiert bzw. löst ihn nach Bestätigung.",
+    hinweis="Legt einen Monitoring-Vorfall an, aktualisiert, löst oder löscht ihn nach Bestätigung.",
     vorschlag=spaet_vorschlag(
         "services.ai_proposals.monitoring_proposals.propose_monitoring_incident_payload"
     ),
