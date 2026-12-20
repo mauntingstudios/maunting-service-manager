@@ -37,6 +37,7 @@ from services.ai_tools.base import (
     _RATIONALE_REQUIRED,
     _RATIONALE_SCHEMA,
     _function,
+    _visible_servers,
 )
 from services.panel_settings_service import (
     monitoring_customer_enabled,
@@ -319,14 +320,12 @@ def lies_monitoring_uebersicht(
             if req_server_id is not None:
                 allowed_server_ids = [req_server_id]
             else:
-                # Server mit server.monitoring.manage auflisten, auch ohne server.view
-                # (entspricht den REST-Routen in routers/monitoring.py).
-                all_server_ids = [sid for (sid,) in db.query(Server.id).all()]
+                # Gebuendelter Pfad ueber `_visible_servers` + `MAX_LISTED_SERVERS`
+                # (kein N+1; prueft exakt `server.monitoring.manage`).
                 allowed_server_ids = [
-                    sid
-                    for sid in all_server_ids
-                    if permission_service.has_server_permission(
-                        db, user, sid, "server.monitoring.manage"
+                    s.id
+                    for s in _visible_servers(
+                        db, user, permission_key="server.monitoring.manage"
                     )
                 ]
             if allowed_server_ids:

@@ -1253,7 +1253,38 @@ def test_permission_revoked_and_switch_disabled_after_proposal_block_execution(
         ai_proposal_service.confirm_proposal(db, proposal_id=prop1.id, user=operator)
     assert err1.value.code == "AI_ACTION_ACCESS_REVOKED"
 
-    # 2) Modulschalter nach Vorschlag und Bestaetigung abgeschaltet -> Ausfuehrung geblockt
+    # 2) Rechteentzug zwischen Bestaetigung und Ausfuehrung
+    operator_exec = _make_user(
+        db,
+        prefix="rev_exec_op",
+        global_perms=("ai.chat.use", "ai.monitoring.manage", "monitoring.operator.manage"),
+    )
+    conv_exec = _conversation(db, operator_exec)
+    prop_exec = _create_proposal(
+        db,
+        operator_exec,
+        conv_exec,
+        "propose_monitoring_incident",
+        {
+            "action": "create",
+            "scope": "operator",
+            "title": "Entzug vor Ausfuehrung",
+            "impact": "minor",
+            "status": "investigating",
+        },
+    )
+    _, token_exec = ai_proposal_service.confirm_proposal(
+        db, proposal_id=prop_exec.id, user=operator_exec
+    )
+    set_user_roles(db, operator_exec, [])
+    db.commit()
+    with pytest.raises(AiActionStateError) as err_exec:
+        ai_proposal_service.execute_proposal(
+            db, proposal_id=prop_exec.id, user=operator_exec, confirmation_token=token_exec
+        )
+    assert err_exec.value.code == "AI_ACTION_ACCESS_REVOKED"
+
+    # 3) Modulschalter nach Vorschlag und Bestaetigung abgeschaltet -> Ausfuehrung geblockt
     operator2 = _make_user(
         db,
         prefix="sw_op",
@@ -1296,6 +1327,23 @@ def test_domain_permission_without_ai_monitoring_manage_rejected_for_each_write_
     op_conv = _conversation(db, op_no_ai)
     cust_conv = _conversation(db, cust_no_ai)
 
+    # Statusseite (Betreiber & Kunde) ohne ai.monitoring.manage
+    with pytest.raises(AiActionValidationError):
+        _create_proposal(
+            db,
+            op_no_ai,
+            op_conv,
+            "propose_monitoring_status_page",
+            {"action": "update", "scope": "operator", "title": "Unzulaessig"},
+        )
+    with pytest.raises(AiActionValidationError):
+        _create_proposal(
+            db,
+            cust_no_ai,
+            cust_conv,
+            "propose_monitoring_status_page",
+            {"action": "update", "scope": "customer", "title": "Unzulaessig"},
+        )
     # Vorfall ohne ai.monitoring.manage
     with pytest.raises(AiActionValidationError):
         _create_proposal(
