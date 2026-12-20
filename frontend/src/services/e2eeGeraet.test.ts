@@ -34,6 +34,7 @@ const {
   gespeicherterName,
   gespeicherteSignatur,
   wiederFreigegeben,
+  nutzeEchtes4096,
 } =
   vi.hoisted(() => ({
   hochgeladen: [] as {
@@ -48,12 +49,38 @@ const {
   gespeicherterName: { wert: '' },
   /** Die Selbst-Signatur des Erstgeräts, wie sie der Server führt. */
   gespeicherteSignatur: { wert: '' },
+  /** Nur der Schlüsselerzeugungs-Test prüft echtes RSA-4096; die übrigen nutzen schnelles WebCrypto-RSA-2048. */
+  nutzeEchtes4096: { wert: false },
   fremdeGeraete: {
     liste: [] as { device_id: string; public_key: string }[],
     rufe: 0,
     fehler: null as Error | null,
   },
 }))
+
+vi.mock('./e2eeCrypto', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./e2eeCrypto')>()
+  return {
+    ...original,
+    generateLocalE2eeKeyPair: async () => {
+      if (nutzeEchtes4096.wert) return original.generateLocalE2eeKeyPair()
+      const pair = await crypto.subtle.generateKey(
+        {
+          name: 'RSA-OAEP',
+          modulusLength: 2048,
+          publicExponent: new Uint8Array([1, 0, 1]),
+          hash: 'SHA-256',
+        },
+        true,
+        ['encrypt', 'decrypt'],
+      )
+      return {
+        publicKeyJwk: JSON.stringify(await crypto.subtle.exportKey('jwk', pair.publicKey)),
+        privateKeyJwk: JSON.stringify(await crypto.subtle.exportKey('jwk', pair.privateKey)),
+      }
+    },
+  }
+})
 
 vi.mock('@/api/social', () => ({
   putEigenesGeraet: vi.fn(
@@ -234,13 +261,18 @@ describe('e2eeGeraet', () => {
 
   it('legt beim ersten Mal Kennung und Paar an', async () => {
     platte.clear()
-    const geraet = await eigenesGeraet()
+    nutzeEchtes4096.wert = true
+    try {
+      const geraet = await eigenesGeraet()
 
-    // 16 Zufallsbytes hex, bedeutungsfrei: die Kennung steht im Klartext in
-    // jedem Umschlag.
-    expect(geraet.kennung).toMatch(/^[0-9a-f]{32}$/)
-    expect(geraet.paar.publicKeyJwk).toContain('"kty":"RSA"')
-    expect(geraet.paar.privateKeyJwk).toContain('"d":')
+      // 16 Zufallsbytes hex, bedeutungsfrei: die Kennung steht im Klartext in
+      // jedem Umschlag.
+      expect(geraet.kennung).toMatch(/^[0-9a-f]{32}$/)
+      expect(geraet.paar.publicKeyJwk).toContain('"kty":"RSA"')
+      expect(geraet.paar.privateKeyJwk).toContain('"d":')
+    } finally {
+      nutzeEchtes4096.wert = false
+    }
   }, 60_000)
 
   it('behält Kennung und Paar über einen Neustart', async () => {

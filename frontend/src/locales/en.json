@@ -760,7 +760,7 @@
       "usage": "Usage & costs"
     },
     "movedToRolesHint": "Per-role AI limits are now managed centrally in Roles management.",
-    "openRolesLink": "Open Roles"
+    "openRolesLink": "Open roles"
   },
   "ai": {
     "betaBadge": "Beta",
@@ -3940,7 +3940,7 @@
     },
     "tabs": {
       "ariaLabel": "Role form sections",
-      "general": "General & Permissions",
+      "general": "General & permissions",
       "limits": "Limits",
       "monitoring": "Monitoring"
     },
@@ -6686,7 +6686,7 @@
     "viewPublicProfile": "My public profile",
     "appearance": {
       "title": "Appearance & cosmetics",
-      "none": "None / Default",
+      "none": "None / default",
       "frame": "Avatar frame",
       "banner": "Profile banner",
       "background": "Page background",
@@ -7580,13 +7580,13 @@
     "hosterApiTitle": "Hoster API",
     "hosterApiDesc": "Endpoints, webhooks and signature verification for connecting an external shop.",
     "hosterApiLink": "Open reference",
-    "passesTitle": "Account Pass, Quotas & Cosmetics",
+    "passesTitle": "Account pass, quotas & cosmetics",
     "passesDesc": "Account subscription tiers, Role vs. Pass separation, unified limits, 1:1 cosmetic templates, and Singra planning.",
     "passesLink": "Open documentation",
     "troubleshootingTitle": "Error handbook",
     "troubleshootingDesc": "Common SteamCMD and server error codes explained, including fixes for storage, port and permission issues.",
     "troubleshootingLink": "Open handbook",
-    "monitoringTitle": "Monitoring & Status Pages",
+    "monitoringTitle": "Monitoring & status pages",
     "monitoringDesc": "Targets, probe types, alert channels, maintenance windows, status pages, and quotas.",
     "monitoringLink": "Open documentation"
   },
@@ -8829,7 +8829,7 @@
       "widerruf": {
         "titel": "Immediate performance & right of withdrawal (§ 356(5) BGB)",
         "hinweis": "For digital content and services provided immediately, your 14-day right of withdrawal expires once execution starts immediately with your express consent. Details on data processing are available in our",
-        "datenschutzLink": "Privacy Policy",
+        "datenschutzLink": "Privacy policy",
         "sofortBeginn": "I expressly agree that performance of the service starts immediately before the 14-day withdrawal period expires.",
         "verlustWiderruf": "I acknowledge that by consenting to immediate performance I lose my 14-day right of withdrawal.",
         "fehler": "Please confirm both statements regarding immediate performance and the right of withdrawal before continuing."
@@ -13787,7 +13787,7 @@
     "noPermission": "You are not allowed to read the panel settings.",
     "noRoles": "There are no roles yet.",
     "movedToRolesHint": "Per-role vault storage is now managed centrally in Roles management.",
-    "openRolesLink": "Open Roles"
+    "openRolesLink": "Open roles"
   },
   "browser": {
     "ablageVoll": "The browser can no longer save anything because local storage is full. Clear your history or remove a custom background image.",
@@ -15561,13 +15561,13 @@
       "explorer": {
         "tablistLabel": "{{brand}} modules",
         "ai": {
-          "tab": "Singra AI & Media",
+          "tab": "Singra AI & media",
           "title": "Higher token budgets plus photo and file storage",
           "description": "Higher tiers unlock more monthly tokens, full model selection, and extra storage for uploaded chat attachments.",
           "mediaSuffix": "files"
         },
         "vault": {
-          "tab": "Vault Storage",
+          "tab": "Vault storage",
           "title": "End-to-end encrypted storage",
           "description": "Keep configuration backups, keys, and private files encrypted inside your Vault.",
           "encrypted": "Client-side encrypted"
@@ -15852,7 +15852,7 @@
       "emptyTitle": "No cosmetic items",
       "emptyText": "Upload a first frame, banner, or background above.",
       "tierSelectLabel": "Select cosmetic item",
-      "tierSelectPlaceholder": "Choose item…",
+      "tierSelectPlaceholder": "Choose item …",
       "fields": {
         "kind": "Type",
         "title": "Name",
@@ -15868,16 +15868,16 @@
     }
   },
   "docsPasses": {
-    "eyebrow": "Phase 3 · Operations & Integration",
-    "title": "Passes, Cosmetics Catalog & Quotas",
+    "eyebrow": "Phase 3 · operations & integration",
+    "title": "Passes, cosmetics catalog & quotas",
     "subtitle": "Whitelabel account subscription pass with strict Role vs. Pass separation, unified quota enforcement, and private 1:1 cosmetic uploads.",
     "backToDocs": "Back to documentation",
     "navigationLabel": "On this page",
     "optionalNote": "Under Settings → General, passes_enabled toggles the entire pass system. When disabled, /api/passes* returns HTTP 404 and account quotas fall back to Role limits.",
-    "openPassesLink": "Open Passes",
+    "openPassesLink": "Open passes",
     "openHosterLink": "View Hoster API",
     "activation": {
-      "title": "Activation, Whitelabeling & Role Separation",
+      "title": "Activation, whitelabeling & role separation",
       "intro": "The account pass keeps RBAC permissions (Roles) cleanly separate from resource quotas and perks (Pass tiers). When passes are disabled, all role limits (RoleAiLimit, RoleVaultQuota, RoleAiProjectQuota, RoleFrontendBuildQuota, RoleResourceQuota, RoleMonitoringQuota, RoleDomainQuota, RoleDocsQuota) are managed centrally under /roles. Mounting Docs separates docs.use (read/export) and docs.edit (create/edit).",
       "namingItems": {
         "passes_enabled": {
@@ -15911,7 +15911,7 @@
       }
     },
     "plans": {
-      "title": "Tiers, Billing & Safe Downgrades",
+      "title": "Tiers, billing & safe downgrades",
       "tiersIntro": "Four default presets (Free, Plus, Pro, Max) govern AI tokens, Vault storage, AI projects, per-server backups, automated schedules, lifetime server slots, teams, and cosmetics.",
       "billingIntro": "Paid tiers support monthly and yearly Stripe subscriptions (plus optional local demo checkout in debug mode), username gifting, coupons, and XRechnung invoices.",
       "items": {
@@ -15920,7 +15920,7 @@
           "body": "Customize any tier in Settings or restore defaults via /api/passes/admin/plans/reset-defaults."
         },
         "billing_intervals": {
-          "badge": "Monthly & Yearly",
+          "badge": "Monthly & yearly",
           "body": "Recurring Stripe billing with webhook sync, end-of-period cancellation, and reactivation."
         },
         "reconcile_user_after_pass_change": {
@@ -15978,7 +15978,7 @@
       }
     },
     "privacy": {
-      "title": "Profile Privacy & Section Toggles",
+      "title": "Profile privacy & section toggles",
       "intro": "Four switches via PATCH /api/social/privacy control exactly which sections visitors can see on Benutzerprofil and MauntingCard.",
       "items": {
         "social_show_info": {
@@ -16026,7 +16026,7 @@
       }
     },
     "singra": {
-      "title": "Singra Pass Tools, Permissions & Moderation",
+      "title": "Singra pass tools, permissions & moderation",
       "intro": "Singra assists operators in designing pass tiers. Calling these tools requires both passes.manage and ai.passes.manage, with confirmation required for writes.",
       "items": {
         "read_pass_planning_context": {
@@ -16042,7 +16042,7 @@
           "body": "passes.use gates pass access; passes.manage administers tiers and cosmetics; combined with ai.passes.manage it authorizes Singra pass planning."
         },
         "POST /api/passes/admin/assign & revoke": {
-          "badge": "Username & Audit Log",
+          "badge": "Username & audit log",
           "body": "Operators assign or revoke tiers strictly by username; revocations require a reason and write immutable audit entries."
         }
       }

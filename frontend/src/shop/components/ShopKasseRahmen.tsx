@@ -176,7 +176,10 @@ export function ShopKasseRahmen({
     orderIdempotencyKeyRef.current = null
   }, [resetKey, adresse, gutscheinVorschau?.code])
 
+  const prevResetKeyRef = useRef(resetKey)
   useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return
+    prevResetKeyRef.current = resetKey
     setImmediateExecution(false)
     setWithdrawalLoss(false)
   }, [resetKey])

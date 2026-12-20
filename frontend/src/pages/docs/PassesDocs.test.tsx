@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import i18n from '@/i18n'
+import { usePermissionsStore } from '@/stores/permissionsStore'
 import { Docs } from '../Docs'
 import { PassesDocs } from './PassesDocs'
 
@@ -20,13 +21,23 @@ function renderPage() {
 describe('PassesDocs', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('en')
+    usePermissionsStore.setState({
+      isLoading: false,
+      me: {
+        is_owner: false,
+        role_id: 2,
+        role_name: 'docs-reader',
+        global_keys: ['panel.docs.read'],
+        server_keys: {},
+      },
+    })
   })
 
   it('renders the English pass documentation and links back to /docs', () => {
     const { container } = renderPage()
 
     expect(
-      screen.getByRole('heading', { name: 'Passes, Cosmetics Catalog & Quotas' }),
+      screen.getByRole('heading', { name: 'Passes, cosmetics catalog & quotas' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /back to documentation/i })).toHaveAttribute(
       'href',
@@ -63,15 +74,17 @@ describe('PassesDocs', () => {
   })
 
   it('links to /docs/passes from the main docs index in EN and DE', async () => {
-    render(
+    const { unmount } = render(
       <MemoryRouter>
         <Docs />
       </MemoryRouter>,
     )
-    expect(await screen.findByRole('link', { name: /open documentation/i })).toHaveAttribute(
-      'href',
-      '/docs/passes',
-    )
+    expect(
+      await screen.findByRole('link', {
+        name: /account pass, quotas & cosmetics.*open documentation/i,
+      }),
+    ).toHaveAttribute('href', '/docs/passes')
+    unmount()
 
     await i18n.changeLanguage('de')
     render(
@@ -79,9 +92,10 @@ describe('PassesDocs', () => {
         <Docs />
       </MemoryRouter>,
     )
-    expect(await screen.findByRole('link', { name: /dokumentation öffnen/i })).toHaveAttribute(
-      'href',
-      '/docs/passes',
-    )
+    expect(
+      await screen.findByRole('link', {
+        name: /konto-pass, kontingente & kosmetik.*dokumentation öffnen/i,
+      }),
+    ).toHaveAttribute('href', '/docs/passes')
   })
 })

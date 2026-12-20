@@ -34,6 +34,11 @@ const Markdownansicht = lazy(() => import('@/components/viewer/Markdownansicht')
 
 /** Knöpfe der Kopfleiste: am Telefon 44 px, damit der Daumen trifft; `min-*` schlägt die Höhe aus `size`. */
 const KOPFKNOPF = 'min-h-11 min-w-11 sm:min-h-8 sm:min-w-0'
+const LADE_FALLBACK = (
+  <div className="flex flex-1 items-center justify-center p-6">
+    <LoaderCircle className="h-5 w-5 animate-spin text-on-surface-variant" />
+  </div>
+)
 
 interface Props {
   item: VaultItem
@@ -56,6 +61,8 @@ export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig, i
   const item = items.find((i) => i.id === anfang.id) ?? anfang
   const [versionenOffen, setVersionenOffen] = useState(false)
   const [lesen, setLesen] = useState(!!ansicht)
+  // CodeMirror erst laden, wenn tatsächlich bearbeitet wird; einmal geöffnet bleibt er für Rückgängig gemountet.
+  const [editorGeoeffnet, setEditorGeoeffnet] = useState(!ansicht)
   const [holt, setHolt] = useState<string | null>(null)
   const [tab, setTab] = useState<EditorTab>(() => ({
     path: anfang.service,
@@ -136,7 +143,10 @@ export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig, i
               size="sm"
               className={KOPFKNOPF}
               aria-label={lesen ? t('mss.vault.dateien.textBearbeiten') : t(ansicht === 'markdown' ? 'mss.vault.dateien.dokumentLesen' : 'mss.vault.dateien.alsTabelle')}
-              onClick={() => setLesen((l) => !l)}
+              onClick={() => {
+                if (lesen) setEditorGeoeffnet(true)
+                setLesen((l) => !l)
+              }}
             >
               {lesen ? <Pencil className="h-4 w-4" /> : ansicht === 'markdown' ? <BookOpen className="h-4 w-4" /> : ansicht === 'tabelle' ? <Table2 className="h-4 w-4" /> : <BookOpen className="h-4 w-4" />}
               <span className="hidden sm:inline">
@@ -166,44 +176,42 @@ export function TresorTexteditor({ item: anfang, text, ort, ansicht, onFertig, i
           </Button>
         </header>
         <div className="relative flex min-h-0 flex-1">
-          <Suspense
-            fallback={
-              <div className="flex flex-1 items-center justify-center">
-                <LoaderCircle className="h-5 w-5 animate-spin text-on-surface-variant" />
-              </div>
-            }
-          >
-            {lesen && (
-              <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-surface" data-testid="tresor-leseansicht">
-                {ansicht === 'markdown' ? (
+          {lesen && (
+            <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-surface" data-testid="tresor-leseansicht">
+              {ansicht === 'markdown' ? (
+                <Suspense fallback={LADE_FALLBACK}>
                   <Markdownansicht text={tab.content} />
-                ) : ansicht === 'tabelle' ? (
-                  <Tabellenansicht zeilen={zeilen} label={item.service} />
-                ) : (
-                  <pre className="whitespace-pre-wrap break-words p-4 font-mono text-sm leading-relaxed text-on-surface select-text sm:p-6">
-                    {tab.content}
-                  </pre>
-                )}
-              </div>
-            )}
-            <div className={lesen ? 'hidden' : 'flex min-h-0 min-w-0 flex-1'}>
-              <FileEditorWorkspace
-                tabs={[tab]}
-                activePath={tab.path}
-                canWrite
-                // Beim Lesen gehört Strg+F dem Browser: gesucht wird im gezeigten Dokument.
-                vollbild={!lesen}
-                ortLabel={ort ? `${ort} / ${item.service}` : item.service}
-                tabListLabel={t('mss.vault.bearbeiten.titel', { name: item.service })}
-                horizontalScrollHint={t('files.horizontalScrollHint')}
-                onActivate={() => undefined}
-                onChange={(_, content) => setTab((a) => ({ ...a, content, saveState: content === a.savedContent ? 'clean' : 'dirty' }))}
-                onSave={() => void speichern()}
-                onClose={() => void schliessen()}
-                onReload={() => setTab((a) => ({ ...a, content: a.savedContent, saveState: 'clean' }))}
-              />
+                </Suspense>
+              ) : ansicht === 'tabelle' ? (
+                <Tabellenansicht zeilen={zeilen} label={item.service} />
+              ) : (
+                <pre className="whitespace-pre-wrap break-words p-4 font-mono text-sm leading-relaxed text-on-surface select-text sm:p-6">
+                  {tab.content}
+                </pre>
+              )}
             </div>
-          </Suspense>
+          )}
+          {editorGeoeffnet && (
+            <div className={lesen ? 'hidden' : 'flex min-h-0 min-w-0 flex-1'}>
+              <Suspense fallback={LADE_FALLBACK}>
+                <FileEditorWorkspace
+                  tabs={[tab]}
+                  activePath={tab.path}
+                  canWrite
+                  // Beim Lesen gehört Strg+F dem Browser: gesucht wird im gezeigten Dokument.
+                  vollbild={!lesen}
+                  ortLabel={ort ? `${ort} / ${item.service}` : item.service}
+                  tabListLabel={t('mss.vault.bearbeiten.titel', { name: item.service })}
+                  horizontalScrollHint={t('files.horizontalScrollHint')}
+                  onActivate={() => undefined}
+                  onChange={(_, content) => setTab((a) => ({ ...a, content, saveState: content === a.savedContent ? 'clean' : 'dirty' }))}
+                  onSave={() => void speichern()}
+                  onClose={() => void schliessen()}
+                  onReload={() => setTab((a) => ({ ...a, content: a.savedContent, saveState: 'clean' }))}
+                />
+              </Suspense>
+            </div>
+          )}
           {versionenOffen && (
             <aside
               aria-label={t('common.versionen.titel')}
