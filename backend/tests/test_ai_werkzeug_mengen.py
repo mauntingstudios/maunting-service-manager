@@ -105,7 +105,7 @@ MENGEN = {
         "propose_news_upsert", "propose_note_create", "propose_note_delete", "propose_note_update",
         "propose_operator_maintenance", "propose_pass_plan_upsert", "propose_popup_set", "propose_restart_schedule_set", "propose_role_delete",
         "propose_role_set", "propose_server_blueprint_switch", "propose_server_create",
-        "propose_server_delete", "propose_server_lifecycle", "propose_server_maintenance", "propose_server_repair",
+        "propose_server_delete", "propose_server_lifecycle", "propose_server_maintenance", "propose_server_rename", "propose_server_repair",
         "propose_shop_addon_upsert", "propose_shop_coupon_upsert", "propose_shop_plan_upsert",
         "propose_skill_import", "propose_task_delete", "propose_task_set", "propose_team_create",
         "propose_team_member_invite", "propose_team_member_remove",
@@ -234,16 +234,16 @@ MENGEN = {
 }
 
 # Stand 20.12.2026: Vorfall-Loeschen ergaenzt (`propose_monitoring_incident` action=delete,
-# `propose_guardian_incident_delete`).
+# `propose_guardian_incident_delete`), sowie `propose_server_rename`.
 KATALOG = [
-    (False, False, "off", 153, "a643d6ca34a598099f636157c37abd811a0f8283f7aab7f344b65311ed2bf837"),
-    (False, False, "review", 153, "e8836b80c0fd7f87a82c8e5e4a6f5981088ac38db7bcc7b29ebffd98d20661f0"),
-    (False, True, "off", 155, "0ef547719f6b89825e4c30aa74fe86d4ae4c2fecdd537b916e68d5db5ff3c4b9"),
-    (False, True, "review", 155, "e76014e9e2ab5e24c10f453b301a8e7fa73e3c584240b4f7d31fcb8727fa530f"),
-    (True, False, "off", 155, "0350bf335f7c4114480b62a2925884960b97d398a2be5413c7ae7d822a99a7ee"),
-    (True, False, "review", 155, "82793403881e213776dff1f01b01ffc1698124ea08cbb12a42c688dcec8b3f94"),
-    (True, True, "off", 157, "9a1270991dc43f94516b268554aa2851e626e557656bc91be9ea934a148cb94b"),
-    (True, True, "review", 157, "bf1ef68961b7bedb01ece8b59279ccd46441e376fefe98aa5bb9195797a1768e"),
+    (False, False, "off", 154, "590ce9a270c5fdc3ee867d3bd05d551270ecbc28a438f9c8b63bf8ed67f7c9b9"),
+    (False, False, "review", 154, "9e876513f4c956327accacaab2e09c4473e4597e9741879c537c4106227da57f"),
+    (False, True, "off", 156, "cc93c39761d6c5052dec0326e261a0678c6018ee7b5ff651057e6750c5807c98"),
+    (False, True, "review", 156, "7d3cac72d0058b3581d4801ae62bdd2c2fdd8c052261c32f2d42a62a6f1902e6"),
+    (True, False, "off", 156, "f06ad88d001030e1d07d1f5ec6ccf2b20f4be1fe5025a9fe9227acddd8c3c70d"),
+    (True, False, "review", 156, "562fdfcfc8d624036dee32b0a6b47e1bf7fdddce11b1ec86afcbe9707a56bb5b"),
+    (True, True, "off", 158, "ba59cbe66750d6e6bb819baa9ce6c309866c61f36982d7908e569c3a1239f707"),
+    (True, True, "review", 158, "54c484f917a42a6b60c231424d74edb90ce7d674098299ef9a3006cedd6f48b9"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -353,4 +353,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 160
+    assert len(registry.WERKZEUGE) == 161

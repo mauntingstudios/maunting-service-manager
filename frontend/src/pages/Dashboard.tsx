@@ -679,6 +679,11 @@ export function Dashboard({ ohneHintergrund = false }: { ohneHintergrund?: boole
                   server={server}
                   gameLabel={games.find((g) => g.id === server.game_type)?.name || server.game_type}
                   variant="dashboard"
+                  onRenamed={(updated) =>
+                    setServers((prev) =>
+                      prev.map((item) => (item.id === updated.id ? { ...item, name: updated.name } : item)),
+                    )
+                  }
                 />
               ))}
             </div>

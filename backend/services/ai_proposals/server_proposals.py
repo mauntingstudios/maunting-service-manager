@@ -786,6 +786,32 @@ def _server_create_payload(db: Session, arguments: dict, *, user: User | None = 
 
     return payload, preview
 
+def _server_rename_payload(server: Server, arguments: dict) -> tuple[dict, dict]:
+    """Validiert eine Server-Umbenennung über das gemeinsame `ServerUpdate`-Schema."""
+    from pydantic import ValidationError
+    from schemas import ServerUpdate
+
+    if set(arguments) != {"new_name"}:
+        raise AiActionValidationError("Umbenennen-Tool hat ungueltige Argumente")
+    raw_name = arguments["new_name"]
+    if not isinstance(raw_name, str):
+        raise AiActionValidationError("Ungueltiger Servername")
+    try:
+        validated = ServerUpdate(name=raw_name)
+    except ValidationError as exc:
+        raise AiActionValidationError("Ungueltiger Servername") from exc
+    new_name = validated.name
+    if not new_name or new_name == server.name:
+        raise AiActionValidationError("Dieser Servername ist bereits gesetzt")
+    return {"new_name": new_name}, {
+        "operation": "rename",
+        "server_name": server.name,
+        "old_name": server.name,
+        "new_name": new_name,
+        "restart_required": False,
+    }
+
+
 def _bind_ip_payload(db: Session, server: Server, arguments: dict) -> tuple[dict, dict]:
     """Prueft eine vorgeschlagene Bind-IP, bevor der Vorschlag ueberhaupt entsteht.
 
@@ -3033,6 +3059,35 @@ def _ausfuehren_config_set(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefu
         result = dict(result)
         result["verifiziert"] = False
     return _Ausgefuehrt(result=result)
+
+def _execute_server_rename(
+    db: Session, *, server_id: int, actor: User, payload: dict
+) -> dict:
+    """Benennt einen Server über denselben Pfad wie `PATCH /api/servers/{id}` um."""
+    from fastapi import HTTPException
+    from schemas import ServerUpdate
+    from services.server_update_service import execute_server_update
+
+    try:
+        updated = execute_server_update(
+            server_id, ServerUpdate(name=str(payload["new_name"])), db, actor
+        )
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise AiActionStateError("AI_ACTION_TARGET_MISSING") from exc
+        raise AiActionValidationError(str(exc.detail)) from exc
+    return {"server_id": updated.id, "name": updated.name}
+
+
+def _ausfuehren_server_rename(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
+    result = _execute_server_rename(
+        db,
+        server_id=rahmen.server_id,
+        actor=rahmen.active_user,
+        payload=rahmen.payload,
+    )
+    return _Ausgefuehrt(result=result)
+
 
 def _ausfuehren_bind_ip_update(db: Session, rahmen: _AusfuehrungsRahmen) -> _Ausgefuehrt:
     result = _execute_bind_ip_update(

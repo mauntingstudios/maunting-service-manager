@@ -580,6 +580,11 @@ export function Servers({ ohneHintergrund = false }: { ohneHintergrund?: boolean
             server={server}
             gameLabel={gameName(server.game_type)}
             variant="list"
+            onRenamed={(updated) =>
+              setServers((prev) =>
+                prev.map((item) => (item.id === updated.id ? { ...item, name: updated.name } : item)),
+              )
+            }
           />
         ))}
       </div>

@@ -1,12 +1,14 @@
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { Activity, Clock, Cpu, Database, Hammer, HardDrive, History, Network, PowerOff, Store } from 'lucide-react'
+import { Activity, Clock, Cpu, Database, Hammer, HardDrive, History, Network, Pencil, PowerOff, Store } from 'lucide-react'
 import { Badge, Kurzinfo } from '@maunting/ui'
 import { FavoriteButton, FAVORITE_CARD_HIGHLIGHT_CLASS } from '@/components/FavoriteButton'
 import { ServerConnectChip } from '@/components/server/ServerConnectChip'
 import { ServerStatusIcon } from '@/components/server/ServerStatusBlocks'
 import { UptimeDisplay } from '@/components/server/UptimeDisplay'
 import { vorladenBildquelle } from '@/hooks/useBildquelle'
+import { useHasPermission } from '@/hooks/useHasPermission'
+import { useServerRename } from '@/hooks/useServerRename'
 import { formatMb, resolveServerConnect, serverStatusClasses } from '@/lib/serverConnect'
 import { useServerPreferencesStore } from '@/stores/serverPreferencesStore'
 import { versionierteWallpaperUrl, wallpaperNavigationsState } from '@/stores/serverWallpaperStore'
@@ -18,6 +20,7 @@ interface ServerCardProps {
   server: Server
   gameLabel: string
   variant?: 'dashboard' | 'list'
+  onRenamed?: (updated: Server) => void
 }
 
 /**
@@ -25,11 +28,17 @@ interface ServerCardProps {
  * Verwendet einen semantischen Link per stretched-link (`after:inset-0`), damit die gesamte
  * Karte klickbar bleibt und interaktive Controls (`ServerConnectChip`, Favoriten) gültig auf `z-10` liegen.
  */
-export function ServerCard({ server, gameLabel, variant = 'list' }: ServerCardProps) {
+export function ServerCard({ server, gameLabel, variant = 'list', onRenamed }: ServerCardProps) {
   const { t } = useTranslation()
   const maintenance = useServerMaintenance(server)
   const isDashboard = variant === 'dashboard'
   const { favoriteIds, lastVisitedId, toggleFavorite } = useServerPreferencesStore()
+  const canRename = useHasPermission('server.config.write', server.id)
+  const rename = useServerRename({
+    serverId: server.id,
+    currentName: server.name,
+    onRenamed,
+  })
   const isFavorite = favoriteIds.includes(server.id)
   const isLastVisited = lastVisitedId === server.id
   const hasConnectEndpoint = Boolean(resolveServerConnect(server).primary)
@@ -60,16 +69,42 @@ export function ServerCard({ server, gameLabel, variant = 'list' }: ServerCardPr
             data-testid={`server-card-icon-${server.id}`}
           />
           <h3 className="font-headline text-body-md font-semibold text-on-surface group-hover:text-primary transition-colors min-w-0 truncate">
-            {/* Die Aufzeichnung ("Zuletzt geöffnet") passiert in der Detailseite erst
-                bei angekommenen Daten — ein Klick allein ist noch kein Öffnen. */}
-            <Link
-              to={`/servers/${server.id}`}
-              state={wallpaperNavigationsState(server)}
-              onFocus={vorladen}
-              className="focus:outline-none after:absolute after:inset-0 after:content-['']"
-            >
-              {server.name}
-            </Link>
+            {rename.editing ? (
+              <input
+                type="text"
+                value={rename.draft}
+                onChange={(e) => rename.setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void rename.submit()
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    rename.cancel()
+                  }
+                }}
+                onBlur={() => rename.cancel()}
+                onClick={(e) => e.stopPropagation()}
+                disabled={rename.saving}
+                maxLength={128}
+                autoFocus
+                onFocus={(e) => e.currentTarget.select()}
+                aria-label={t('servers.renameInputLabel')}
+                data-testid={`server-rename-input-${server.id}`}
+                className="relative z-10 w-full min-w-[8rem] rounded-md border border-primary/60 bg-surface-container-highest px-2 py-0.5 text-sm font-semibold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+            ) : (
+              /* Die Aufzeichnung ("Zuletzt geöffnet") passiert in der Detailseite erst
+                  bei angekommenen Daten — ein Klick allein ist noch kein Öffnen. */
+              <Link
+                to={`/servers/${server.id}`}
+                state={wallpaperNavigationsState(server)}
+                onFocus={vorladen}
+                className="focus:outline-none after:absolute after:inset-0 after:content-['']"
+              >
+                {server.name}
+              </Link>
+            )}
           </h3>
           {isLastVisited && (
             <Badge
@@ -123,7 +158,24 @@ export function ServerCard({ server, gameLabel, variant = 'list' }: ServerCardPr
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+          {canRename && (
+            <Kurzinfo text={t('servers.renameAction')} seite="ende" aussen="relative z-10 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  rename.start()
+                }}
+                aria-label={t('servers.renameServer', { name: server.name })}
+                data-testid={`server-rename-${server.id}`}
+                className="inline-flex h-8 w-8 max-md:h-11 max-md:w-11 items-center justify-center rounded-full border border-transparent text-on-surface-variant transition-colors hover:bg-surface-container-highest/70 hover:text-primary"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </Kurzinfo>
+          )}
           <FavoriteButton
             isFavorite={isFavorite}
             onToggle={() => toggleFavorite(server.id)}

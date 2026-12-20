@@ -17,6 +17,7 @@ import {
   Menu,
   Network,
   Package,
+  Pencil,
   Play,
   Power,
   PowerOff,
@@ -41,6 +42,7 @@ import { usePermissionsStore } from "@/stores/permissionsStore";
 import { sortServersByPriority, useServerPreferencesStore } from "@/stores/serverPreferencesStore";
 import { useHostInterfaces } from "@/hooks/useHostInterfaces";
 import { useHasPermission } from "@/hooks/useHasPermission";
+import { useServerRename } from "@/hooks/useServerRename";
 import { filterVisibleServersInPreview, useRolePreviewStore } from "@/stores/rolePreviewStore";
 import { ResourceEditorDialog } from "@/components/server/ResourceEditorDialog";
 import { ServerConsolePanel } from "@/components/server/ServerConsolePanel";
@@ -266,6 +268,18 @@ export function ServerDetail() {
   const canUseAiMemory = useHasPermission("ai.memory.use");
   const canUseAiChat = useHasPermission("ai.chat.use");
   const canWriteServerConfig = useHasPermission("server.config.write", serverId);
+  const serverRename = useServerRename({
+    serverId: server?.id ?? serverId ?? 0,
+    currentName: server?.name ?? "",
+    onRenamed: (updated) => {
+      if (updated.id === serverIdRef.current) {
+        setServer((prev) => (prev ? { ...prev, name: updated.name } : updated));
+      }
+      setAllServers((prev) =>
+        prev.map((item) => (item.id === updated.id ? { ...item, name: updated.name } : item)),
+      );
+    },
+  });
   useEffect(() => {
     if (searchParams.get("action") === "switch" && server && canWriteServerConfig) {
       setShowSwitchBlueprint(true);
@@ -1302,6 +1316,17 @@ export function ServerDetail() {
           } satisfies ActionMenuItem,
         ]
       : []),
+    ...(canWriteServerConfig
+      ? [
+          {
+            key: "rename",
+            label: t("servers.renameAction"),
+            icon: <Pencil className="h-4 w-4" />,
+            disabled: !!actionLoading,
+            onSelect: () => serverRename.start(),
+          } satisfies ActionMenuItem,
+        ]
+      : []),
     ...(canToggleDeactivate
       ? [
           isDeactivated
@@ -1383,9 +1408,34 @@ export function ServerDetail() {
               <span className="hidden sm:inline">{t("common.back")}</span>
             </Button>
 
-            <h1 className="font-headline text-base sm:text-xl font-semibold text-primary truncate max-w-[14rem] sm:max-w-[22rem]">
-              {server.name}
-            </h1>
+            {serverRename.editing ? (
+              <input
+                type="text"
+                value={serverRename.draft}
+                onChange={(e) => serverRename.setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void serverRename.submit();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    serverRename.cancel();
+                  }
+                }}
+                onBlur={() => serverRename.cancel()}
+                disabled={serverRename.saving}
+                maxLength={128}
+                autoFocus
+                onFocus={(e) => e.currentTarget.select()}
+                aria-label={t("servers.renameInputLabel")}
+                data-testid="server-detail-rename-input"
+                className="font-headline text-base sm:text-xl font-semibold text-on-surface bg-surface-container-highest border border-primary/60 rounded-lg px-2.5 py-0.5 w-full max-w-[14rem] sm:max-w-[22rem] focus:outline-none focus:ring-2 focus:ring-primary/40"
+              />
+            ) : (
+              <h1 className="font-headline text-base sm:text-xl font-semibold text-primary truncate max-w-[14rem] sm:max-w-[22rem]">
+                {server.name}
+              </h1>
+            )}
 
             {switcherOptions.length > 1 && (
               <div className="w-full sm:w-52 min-w-0">

@@ -157,6 +157,18 @@ class ServerCreate(BaseModel):
     node_id: int | None = Field(None, ge=1)
     credential_ids: dict[str, int] | None = None
 
+    @field_validator("name", mode="before")
+    @classmethod
+    def _check_name(cls, v: object) -> object:
+        if isinstance(v, str):
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+                raise ValueError("Servername darf keine Steuerzeichen oder Zeilenumbrüche enthalten.")
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("Servername darf nicht leer sein.")
+            return stripped
+        return v
+
     @field_validator("public_bind_ip")
     @classmethod
     def _check_bind_ip(cls, v: str | None) -> str | None:
@@ -214,6 +226,18 @@ class ServerUpdate(BaseModel):
     ports: dict[str, int | None] | None = None
     port_protocols: dict[str, str] | None = None
     public_bind_ip: str | None = Field(None, max_length=64)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _check_name(cls, v: object) -> object:
+        if isinstance(v, str):
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+                raise ValueError("Servername darf keine Steuerzeichen oder Zeilenumbrüche enthalten.")
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("Servername darf nicht leer sein.")
+            return stripped
+        return v
 
     @field_validator("public_bind_ip")
     @classmethod

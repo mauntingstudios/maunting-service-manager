@@ -59,6 +59,7 @@ from services.ai_proposals.server_proposals import (
     _config_set_payload,
     _rationale,
     _server_create_payload,
+    _server_rename_payload,
     _bind_ip_payload,
     _blueprint_change_payload,
     _blueprint_delete_payload,
@@ -86,6 +87,7 @@ from services.ai_proposals.server_proposals import (
     _ausfuehren_config_update,
     _ausfuehren_config_patch,
     _ausfuehren_config_set,
+    _ausfuehren_server_rename,
     _ausfuehren_bind_ip_update,
     _ausfuehren_mod_install,
     _ausfuehren_mod_batch_install,
@@ -412,6 +414,9 @@ def server_vorschlag(
         expected_revision = None
     elif tool_name == "propose_server_maintenance":
         payload, preview = propose_server_maintenance_payload(db, server, rest, user=user)
+        expected_revision = None
+    elif tool_name == "propose_server_rename":
+        payload, preview = _server_rename_payload(server, rest)
         expected_revision = None
     elif tool_name == "propose_bind_ip_update":
         payload, preview = _bind_ip_payload(db, server, rest)
@@ -917,6 +922,7 @@ _AUSFUEHRUNGEN: dict[str, Callable[[Session, _AusfuehrungsRahmen], _Ausgefuehrt]
     "propose_config_update": _ausfuehren_config_update,
     "propose_config_patch": _ausfuehren_config_patch,
     "propose_config_set": _ausfuehren_config_set,
+    "propose_server_rename": _ausfuehren_server_rename,
     "propose_bind_ip_update": _ausfuehren_bind_ip_update,
     "propose_mod_install": _ausfuehren_mod_install,
     "propose_mod_batch_install": _ausfuehren_mod_batch_install,

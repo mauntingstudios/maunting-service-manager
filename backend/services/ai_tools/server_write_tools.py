@@ -73,6 +73,17 @@ _PROPOSE_BACKUP_SCHEDULE_SET = _server_function(
             [*_RATIONALE_REQUIRED],
         )
 
+_PROPOSE_SERVER_RENAME = _server_function(
+            "propose_server_rename",
+            "Benennt einen Server im Panel um (nur Anzeigename in der Datenbank; "
+            "Dateien, Container, Ports und hinterlegte Domains bleiben unverändert).",
+            {
+                "new_name": {"type": "string", "minLength": 1, "maxLength": 128},
+                **_RATIONALE_SCHEMA,
+            },
+            ["new_name", *_RATIONALE_REQUIRED],
+        )
+
 _PROPOSE_BIND_IP_UPDATE = _server_function(
             "propose_bind_ip_update",
             "Andere Bind-IP, etwa statt einer Docker- oder Loopback-Adresse. "
@@ -516,6 +527,7 @@ SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_CONFIG_UPDATE,
     _PROPOSE_CONFIG_PATCH,
     _PROPOSE_CONFIG_SET,
+    _PROPOSE_SERVER_RENAME,
     _PROPOSE_BIND_IP_UPDATE,
     _PROPOSE_MOD_INSTALL,
     _PROPOSE_MOD_BATCH_INSTALL,
@@ -530,7 +542,7 @@ SERVER_WRITE_DEFINITIONEN = [
     _PROPOSE_DATABASE_CHANGE,
 ]
 
-DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_INCIDENT_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_BATCH_INSTALL, _PROPOSE_MOD_DELETE, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_MAINTENANCE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_REPAIR]
+DEFINITIONEN = [_PROPOSE_BACKUP, _PROPOSE_BACKUP_RESTORE, _PROPOSE_BACKUP_SCHEDULE_SET, _PROPOSE_BIND_IP_UPDATE, _PROPOSE_CONFIG_PATCH, _PROPOSE_CONFIG_SET, _PROPOSE_CONFIG_UPDATE, _PROPOSE_DATABASE_CHANGE, _PROPOSE_FILE_DELETE, _PROPOSE_GUARDIAN_INCIDENT_DELETE, _PROPOSE_GUARDIAN_TUNING, _PROPOSE_MOD_BATCH_INSTALL, _PROPOSE_MOD_DELETE, _PROPOSE_MOD_INSTALL, _PROPOSE_MOD_TOGGLE, _PROPOSE_MODPACK_INSTALL, _PROPOSE_RESTART_SCHEDULE_SET, _PROPOSE_SERVER_BLUEPRINT_SWITCH, _PROPOSE_SERVER_DELETE, _PROPOSE_SERVER_MAINTENANCE, _PROPOSE_SERVER_LIFECYCLE, _PROPOSE_SERVER_RENAME, _PROPOSE_SERVER_REPAIR]
 
 werkzeug(
     _PROPOSE_BACKUP,
@@ -557,6 +569,15 @@ werkzeug(
     hinweis="Richtet den Backup-Zeitplan ein.",
     vorschlag=vorschlag_server("propose_backup_schedule_set"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_backup_schedule_set"),
+)
+
+werkzeug(
+    _PROPOSE_SERVER_RENAME,
+    art="server_write",
+    recht="server.config.write",
+    hinweis="Benennt den Server im Panel um.",
+    vorschlag=vorschlag_server("propose_server_rename"),
+    ausfuehren=ausfuehrung_aus_tabelle("propose_server_rename"),
 )
 
 werkzeug(
