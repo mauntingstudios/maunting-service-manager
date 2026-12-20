@@ -12,7 +12,7 @@ import {
   Users,
   Wrench,
 } from 'lucide-react'
-import { PageHeader, Spinner, TabBar, type TabDef } from '@maunting/ui'
+import { PageHeader, Spinner, TabBar, Zustandsflaeche, type TabDef } from '@maunting/ui'
 import { getMonitoringQuota, type MonitoringQuotaResponse } from '@/api/monitoring'
 import { useMonitoringAccess } from '@/features/monitoring/access'
 import { StatusPageSection } from '@/features/monitoring/StatusPageSection'
@@ -82,6 +82,23 @@ export function Monitoring() {
   const showCustomer = customerEnabled && access.customerAccess
   const showOperator = operatorEnabled && access.canOperator
   const permissionsPending = access.effective === null && !permError
+
+  if (access.effective === null && permError) {
+    return (
+      <div className="msm-page py-12">
+        <Zustandsflaeche
+          art="fehler"
+          titel={t('routes.errorTitle')}
+          text={t('routes.errorBody')}
+          erneutLabel={t('common.retry')}
+          onErneut={() => {
+            void refreshPermissions()
+            void loadQuota()
+          }}
+        />
+      </div>
+    )
+  }
 
   if (
     permissionsPending ||

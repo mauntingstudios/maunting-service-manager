@@ -115,4 +115,15 @@ describe('permissionsStore', () => {
       localStorage.getItem = originalGetItem
     }
   })
+
+  it('setzt Fehlerzustand bei Netzwerkfehler ohne Cache statt error=null zu lassen', async () => {
+    usePermissionsStore.setState({ me: null, isLoading: false, error: null })
+    vi.mocked(rbacApi.me).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    await usePermissionsStore.getState().refresh()
+
+    expect(usePermissionsStore.getState().me).toBeNull()
+    expect(usePermissionsStore.getState().isLoading).toBe(false)
+    expect(usePermissionsStore.getState().error).toBe('PERMISSIONS_LOAD_FAILED')
+  })
 })

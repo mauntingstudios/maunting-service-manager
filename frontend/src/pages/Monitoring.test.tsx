@@ -249,4 +249,46 @@ describe('Monitoring-Seite', () => {
     expect(await screen.findByLabelText('Titel (SEO)')).toHaveValue('Betreiberstatus')
     expect(screen.queryByText('Dashboard-Ziel')).toBeNull()
   })
+
+  it('zeigt bei Netzwerkfehler beim Laden der Rechte einen Fehler mit manuellem Retry statt Endlosschleife', async () => {
+    localStorage.clear()
+    let calls = 0
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      const url = String(path)
+      const method = ((options?.method as string | undefined) ?? 'GET').toUpperCase()
+      if (url === '/permissions/me' && method === 'GET') {
+        calls += 1
+        if (calls === 1) {
+          throw new TypeError('Failed to fetch')
+        }
+        return {
+          is_owner: false,
+          role_id: 2,
+          role_name: 'Operator',
+          global_keys: ['monitoring.operator.manage'],
+          server_keys: {},
+        } as never
+      }
+      if (url === '/monitoring/quota' && method === 'GET') return baseQuotaResponse as never
+      if (url === '/monitoring/operator/status-page' && method === 'GET') return makePage('operator') as never
+      if (url.startsWith('/monitoring/alert-channels?scope=') && method === 'GET') return [] as never
+      if (url.startsWith('/monitoring/alert-deliveries?') && method === 'GET') return [] as never
+      if (url === '/monitoring/operator/maintenance' && method === 'GET') return emptyOverview as never
+      if (url === '/nodes' && method === 'GET') return [] as never
+      if (url === '/passes/admin/plans' && method === 'GET') return [] as never
+      if (url === '/roles' && method === 'GET') return [] as never
+      throw new Error(`Unerwarteter Aufruf ${method} ${url}`)
+    })
+    usePermissionsStore.setState({ me: null, isLoading: false, error: null })
+
+    renderMonitoring()
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Berechtigungen konnten nicht geladen werden')
+    expect(calls).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Erneut versuchen' }))
+    expect(await screen.findByLabelText('Titel (SEO)')).toHaveValue('Betreiberstatus')
+    expect(calls).toBe(2)
+  })
 })

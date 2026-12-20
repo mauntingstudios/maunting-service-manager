@@ -70,7 +70,11 @@ export const usePermissionsStore = create<PermissionsState>((set) => ({
       if (abfrage !== letzteAbfrage) return
       if (isNetworkOrOfflineError(err)) {
         const cached = loadCachedPermissions()
-        set({ me: cached, isLoading: false, error: null })
+        set({
+          me: cached,
+          isLoading: false,
+          error: cached ? null : 'PERMISSIONS_LOAD_FAILED',
+        })
         return
       }
       set({ me: null, isLoading: false, error: 'PERMISSIONS_LOAD_FAILED' })
