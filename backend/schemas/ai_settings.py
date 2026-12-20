@@ -248,12 +248,12 @@ class AiMemorySearchStatus(BaseModel):
 class AiWorkerPolicyUpdate(BaseModel):
     """Die zentralen Betreiber-Deckel fuer Worker, Agenten-Loops und Autonomie."""
 
-    max_parallel_workers: int = Field(ge=1, le=100)
-    rounds_per_worker: int = Field(ge=4, le=200)
-    read_rounds_per_run: int | None = Field(default=None, ge=4, le=500)
-    write_rounds_per_run: int | None = Field(default=None, ge=1, le=250)
-    max_same_tool_calls: int | None = Field(default=None, ge=2, le=100)
-    max_polling_calls: int | None = Field(default=None, ge=2, le=200)
+    max_parallel_workers: int = Field(ge=1, le=200)
+    rounds_per_worker: int = Field(ge=4, le=2_000)
+    read_rounds_per_run: int | None = Field(default=None, ge=4, le=5_000)
+    write_rounds_per_run: int | None = Field(default=None, ge=1, le=2_000)
+    max_same_tool_calls: int | None = Field(default=None, ge=2, le=1_000)
+    max_polling_calls: int | None = Field(default=None, ge=2, le=1_000)
     autonomy_default_max_actions_per_hour: int | None = Field(default=None, ge=0, le=1_000)
 
 

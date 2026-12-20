@@ -445,10 +445,12 @@ _PROPOSE_SERVER_DELETE = _server_function(
 
 _PROPOSE_SERVER_MAINTENANCE = _server_function(
     "propose_server_maintenance",
-    "Server-Wartung starten (start), planen (schedule mit starts_at in der "
-    "Zukunft), beenden (end) oder geplante abbrechen (cancel). Immer mit "
-    "Bestaetigung, auch im autonomen Modus. Wiederholung gibt es im "
-    "Wartungsmodell nicht. Optional: create_calendar_event / create_note.",
+    "Schaltet ausschliesslich ein Wartungsfenster-/Monitoring-Banner ein oder "
+    "aus (pausiert Alerts): start, schedule (starts_at in der Zukunft), end "
+    "oder cancel. Startet oder stoppt den Server NICHT — dafuer immer "
+    "`propose_server_lifecycle` nutzen! Immer mit Bestaetigung, auch im "
+    "autonomen Modus. Keine Wiederholung im Wartungsmodell. Optional: "
+    "create_calendar_event / create_note.",
     {
         "action": {"type": "string", "enum": ["start", "schedule", "end", "cancel"]},
         "window_id": {"type": "integer", "minimum": 1},
@@ -467,7 +469,10 @@ _PROPOSE_SERVER_MAINTENANCE = _server_function(
 
 _PROPOSE_SERVER_LIFECYCLE = _server_function(
             "propose_server_lifecycle",
-            "Schlaegt Start, Stop oder Neustart zur manuellen Bestaetigung vor (wird im autonomen Modus direkt ausgefuehrt).",
+            "Startet, stoppt oder startet den Spiel-/Dienstserver selbst neu "
+            "(operation: start, stop, restart). Nutze dieses Tool zum "
+            "Serverstart — NICHT `propose_server_maintenance`. Laeuft im "
+            "autonomen Modus direkt ohne Bestaetigungskarte.",
             {
                 "operation": {
                     "type": "string",
@@ -731,7 +736,7 @@ werkzeug(
     art="server_write",
     recht="ai.maintenance.manage", recht_global=True, immer_bestaetigen=True,
     angebot=("ai.maintenance.manage", "server.maintenance.manage"),
-    hinweis="Startet oder beendet den Wartungsmodus eines Servers.",
+    hinweis="Schaltet das Monitoring-Wartungsfenster (Alerts) um — startet/stoppt den Server NICHT.",
     vorschlag=vorschlag_server("propose_server_maintenance"),
     ausfuehren=spaet("services.ai_proposals.maintenance_proposals.ausfuehren_server_maintenance"),
 )
@@ -740,7 +745,7 @@ werkzeug(
     _PROPOSE_SERVER_LIFECYCLE,
     art="server_write",
     angebot=("server.start", "server.stop", "server.restart"),
-    hinweis="Startet, stoppt oder startet den Server neu.",
+    hinweis="Startet, stoppt oder startet den eigentlichen Server neu (nicht Wartungsfenster).",
     vorschlag=vorschlag_server("propose_server_lifecycle"),
     ausfuehren=ausfuehrung_aus_tabelle("propose_server_lifecycle"),
 )

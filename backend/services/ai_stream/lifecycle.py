@@ -1671,7 +1671,10 @@ def _runde_filtern(
     current_usage.tool_calls = frisch
     deferred_calls.extend(wiederholt)
 
-    if _runde_zaehlen(zustand, rundendeckel):
+    reine_warterunde = bool(frisch) and all(
+        call.name in POLLING_WERKZEUGE for call in frisch
+    )
+    if not reine_warterunde and _runde_zaehlen(zustand, rundendeckel):
         # Ein Assistent, der abbricht *weil* er gruendlich war, ist
         # schlechter als einer, der mit dem Vorhandenen antwortet. Ab
         # hier gibt es keine Werkzeuge mehr, aber eine Antwort.

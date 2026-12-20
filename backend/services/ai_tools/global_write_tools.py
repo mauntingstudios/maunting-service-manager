@@ -271,13 +271,15 @@ _PROPOSE_CLOUDFLARE_DNS_DELETE = _function(
 
 _PROPOSE_OPERATOR_MAINTENANCE = _function(
     "propose_operator_maintenance",
-    "Betreiber-Wartung starten, planen, beenden oder geplante abbrechen: scope "
-    "server, node, component (shop, search, docs, calls) oder panel (Drain + "
-    "503-Wartungsseite). Immer mit Bestaetigung, auch im autonomen Modus. "
-    "schedule braucht starts_at in der Zukunft; end/cancel nutzt window_id oder "
-    "das aktive/geplante Fenster. Panel-Ende geht auch bei deaktiviertem "
-    "Betreiber-Monitoring und mit panel.maintenance.access. Wiederholung gibt "
-    "es im Wartungsmodell nicht. Optional: create_calendar_event / create_note.",
+    "Schaltet ein Betreiber-Wartungsfenster fuer Monitoring/Alerts oder die "
+    "Panel-503-Wartungsseite ein oder aus: scope server, node, component "
+    "(shop, search, docs, calls) oder panel. Startet oder stoppt KEINEN "
+    "Spielserver — dafuer immer `propose_server_lifecycle` nutzen! Immer mit "
+    "Bestaetigung, auch im autonomen Modus. schedule braucht starts_at in der "
+    "Zukunft; end/cancel nutzt window_id oder das aktive/geplante Fenster. "
+    "Panel-Ende geht auch bei deaktiviertem Betreiber-Monitoring und mit "
+    "panel.maintenance.access. Keine Wiederholung im Wartungsmodell. "
+    "Optional: create_calendar_event / create_note.",
     {
         "action": {"type": "string", "enum": ["start", "schedule", "end", "cancel"]},
         "scope": {"type": "string", "enum": ["server", "node", "component", "panel"]},
@@ -350,7 +352,7 @@ werkzeug(
     art="global_write",
     recht="ai.maintenance.manage", recht_global=True, immer_bestaetigen=True,
     angebot=("ai.maintenance.manage", "monitoring.operator.manage", "panel.maintenance.access"),
-    hinweis="Startet, plant, beendet oder bricht Betreiber-Wartung ab.",
+    hinweis="Schaltet das Betreiber-Wartungsfenster (Alerts/503) — startet/stoppt keinen Server.",
     vorschlag=spaet_vorschlag("services.ai_proposals.maintenance_proposals.propose_operator_maintenance_payload"),
     ausfuehren=spaet("services.ai_proposals.maintenance_proposals.ausfuehren_operator_maintenance"),
 )

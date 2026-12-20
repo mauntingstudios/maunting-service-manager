@@ -54,7 +54,7 @@ MAX_TOOL_CALLS = 64
 # sondern im Kreis läuft — und dagegen ist die Signaturzählung weiter unten das
 # passende Mittel, nicht diese Grenze. Sie bricht auch nichts ab: sie nimmt die
 # Werkzeuge weg, und das Modell antwortet aus dem, was es hat.
-MAX_TOOL_ROUNDS = 100
+MAX_TOOL_ROUNDS = 250
 # Schreibrunden je Lauf. Zwei reichten für "pass die Config an und starte
 # danach", acht für eine Einrichtung aus Anlegen, Konfigurieren, Starten und
 # Melden. Was sie nicht trugen, ist die Wiederholung: eine Einrichtung, die beim
@@ -64,7 +64,7 @@ MAX_TOOL_ROUNDS = 100
 # Schaden anzurichten — jede einzelne Aktion durchläuft weiterhin die
 # Rechteprüfung und, wo nötig, die Bestätigung eines Menschen. An der Grenze
 # endet die Werkzeugnutzung, nicht der Lauf.
-MAX_WRITE_ROUNDS = 50
+MAX_WRITE_ROUNDS = 120
 
 
 # Wie lange **ein einzelner** Werkzeugaufruf antworten darf, in Sekunden.
@@ -94,7 +94,7 @@ WERKZEUG_ZEITGRENZE = 60.0
 # Mal holt, bekommt keine neue Antwort — es hängt. Der Aufruf wird dann nicht
 # ausgeführt, sondern begründet abgelehnt: eine Grenze, die erklärt, statt
 # einer, die abbricht.
-MAX_GLEICHE_AUFRUFE = 8
+MAX_GLEICHE_AUFRUFE = 12
 # Für drei Werkzeuge ist die Wiederholung kein Hängen, sondern Warten.
 #
 # Ihr Ergebnis hängt an der Zeit und nicht an den Argumenten: zwischen
@@ -109,7 +109,7 @@ MAX_GLEICHE_AUFRUFE = 8
 # Acht Runden reichen, um ein Hochfahren zu begleiten, und sind wenig genug,
 # dass ein wirklich festgefahrenes Modell nicht den ganzen Lauf damit verbringt.
 # Danach gilt dieselbe begründete Ablehnung wie oben.
-MAX_GLEICHE_POLLING_AUFRUFE = 20
+MAX_GLEICHE_POLLING_AUFRUFE = 40
 POLLING_WERKZEUGE = {
     "read_server_status",
     "read_server_logs",
