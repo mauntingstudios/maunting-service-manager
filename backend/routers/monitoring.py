@@ -160,21 +160,6 @@ def _node_or_404(db: Session, node_id: int) -> Node:
     return node
 
 
-_TITLE_MAX = 160
-_DESCRIPTION_MAX = 500
-
-
-def _clean_text(value: str | None, *, field: str, max_length: int) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if len(cleaned) > max_length:
-        raise HTTPException(status_code=400, detail=f"{field} ist zu lang.")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
-        raise HTTPException(status_code=400, detail=f"Ungueltige Zeichen in {field}.")
-    return cleaned
-
-
 def _require_customer_domain_quota(db: Session, user: User) -> None:
     quota = monitoring_quota_service.resolve(db, user)
     if not quota.monitoring_custom_domain_enabled:
@@ -185,21 +170,7 @@ def _require_customer_domain_quota(db: Session, user: User) -> None:
 
 
 def _apply_page_update(db: Session, page: MonitoringStatusPage, req: MonitoringStatusPageUpdate) -> None:
-    if req.title is not None:
-        page.title = _clean_text(req.title, field="Titel", max_length=_TITLE_MAX) or None
-    if req.description is not None:
-        page.description = _clean_text(req.description, field="Beschreibung", max_length=_DESCRIPTION_MAX) or None
-    if req.published is not None:
-        page.published = bool(req.published)
-    provided = req.model_fields_set
-    for field in (
-        "alert_failure_threshold",
-        "alert_recovery_threshold",
-        "alert_cooldown_seconds",
-    ):
-        if field in provided:
-            setattr(page, field, getattr(req, field))
-    db.flush()
+    status_page_service.apply_status_page_update(db, page, req)
 
 @router.get("/quota")
 def get_monitoring_quota(

@@ -1111,6 +1111,80 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
 
             rundentext = "".join(chunks[rundenbeginn:])
 
+            # Ein einziger, einheitlicher Pfad fuer kaputte Tool-Aufrufe
+            # (fehlender Name, ungueltiges JSON, kein Objekt) und unbekannte
+            # Werkzeugnamen: statt den Lauf abzubrechen, erhaelt das Modell
+            # einen klaren Tool-Fehler und kann korrigieren oder im Text
+            # antworten.
+            mcp_namen = {
+                eintrag["function"]["name"]
+                for eintrag in vorbereitung.mcp_werkzeuge
+                if isinstance(eintrag, dict)
+                and isinstance(eintrag.get("function"), dict)
+                and isinstance(eintrag["function"].get("name"), str)
+            }
+            parse_fehler = [
+                getattr(call, "parse_error", None)
+                for call in current_usage.tool_calls
+                if getattr(call, "parse_error", None)
+            ]
+            unbekannte_namen = [
+                call.name
+                for call in current_usage.tool_calls
+                if not getattr(call, "parse_error", None)
+                and call.name not in READ_TOOLS
+                and call.name not in WRITE_TOOLS
+                and call.name not in mcp_namen
+            ]
+            if parse_fehler or unbekannte_namen:
+                if "missing_name" in parse_fehler:
+                    fehler_code = "AI_TOOL_INVALID_CALL"
+                    fehler_hinweis = (
+                        "Diese Runde enthielt einen Werkzeugaufruf ohne gültigen "
+                        "Namen und wurde deshalb verworfen. Nutze ausschließlich die "
+                        "Werkzeuge aus deinem Katalog oder antworte direkt im Text."
+                    )
+                    logger.info("Tool-Aufruf ohne Namen, Runde verworfen run_id=%s", run_id)
+                elif parse_fehler:
+                    fehler_code = "AI_TOOL_INVALID_ARGUMENTS"
+                    fehler_hinweis = (
+                        "Diese Runde enthielt ungültige Werkzeug-Argumente (kein "
+                        "gültiges JSON-Objekt) und wurde deshalb verworfen. Prüfe "
+                        "die Parameter und rufe das Werkzeug mit gültigem JSON-Objekt "
+                        "erneut auf oder antworte direkt im Text."
+                    )
+                    logger.info(
+                        "Ungueltige Tool-Argumente (%s), Runde verworfen run_id=%s",
+                        parse_fehler[0],
+                        run_id,
+                    )
+                else:
+                    fehler_code = "AI_TOOL_UNKNOWN"
+                    fehler_hinweis = (
+                        "Diese Runde enthielt einen Werkzeugnamen, den es nicht "
+                        "gibt, und wurde deshalb vollständig verworfen. Nutze "
+                        "ausschließlich die Werkzeuge aus deinem Katalog und "
+                        "rufe die Runde damit erneut auf."
+                    )
+                    logger.info("Erfundener Werkzeugname, Runde verworfen run_id=%s", run_id)
+                if parse_fehler:
+                    last_response_id = None
+                    zustand.pop("last_response_id", None)
+                provider_messages.extend(
+                    _rundenfehler_nachrichten(
+                        current_usage.tool_calls,
+                        rundentext,
+                        code=fehler_code,
+                        hinweis=fehler_hinweis,
+                    )
+                )
+                if _runde_zaehlen(zustand, rundendeckel):
+                    budget_erschoepft = True
+                    letzte_runde = True
+                await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
+                current_usage = StreamUsage()
+                continue
+
             fragen = ai_stream._fragen_behandeln(
                 current_usage=current_usage,
                 unbeaufsichtigt=unbeaufsichtigt,
@@ -1175,40 +1249,6 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 wecker = desktop_frist
                 parkgrund = "desktop_jobs"
                 break
-
-            mcp_namen = {
-                eintrag["function"]["name"]
-                for eintrag in vorbereitung.mcp_werkzeuge
-                if isinstance(eintrag, dict)
-                and isinstance(eintrag.get("function"), dict)
-                and isinstance(eintrag["function"].get("name"), str)
-            }
-            if any(
-                call.name not in READ_TOOLS
-                and call.name not in WRITE_TOOLS
-                and call.name not in mcp_namen
-                for call in current_usage.tool_calls
-            ):
-                provider_messages.extend(
-                    _rundenfehler_nachrichten(
-                        current_usage.tool_calls,
-                        rundentext,
-                        code="AI_TOOL_UNKNOWN",
-                        hinweis=(
-                            "Diese Runde enthielt einen Werkzeugnamen, den es nicht "
-                            "gibt, und wurde deshalb vollständig verworfen. Nutze "
-                            "ausschließlich die Werkzeuge aus deinem Katalog und "
-                            "rufe die Runde damit erneut auf."
-                        ),
-                    )
-                )
-                logger.info("Erfundener Werkzeugname, Runde verworfen run_id=%s", run_id)
-                if _runde_zaehlen(zustand, rundendeckel):
-                    budget_erschoepft = True
-                    letzte_runde = True
-                await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
-                current_usage = StreamUsage()
-                continue
 
             kinds = {
                 "write"

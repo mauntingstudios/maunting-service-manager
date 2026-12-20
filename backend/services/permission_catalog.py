@@ -157,9 +157,11 @@ GLOBAL_PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("ai.popups.manage",          "ai",      "Pop-ups und Ankündigungen über die KI lesen, erstellen und ändern"),
     PermissionDef("ai.shop.manage",            "ai",      "Shop-Tarife, Gutscheine und Add-ons über die KI lesen, erstellen und ändern"),
     PermissionDef("ai.passes.manage",          "ai",      "Pässe, Stufen und Aufgaben über die KI planen, erstellen und anpassen"),
-    # Phase 4: Wartungswerkzeuge der KI nur zusaetzlich zum jeweiligen Fachrecht
-    # (`server.maintenance.manage` bzw. `monitoring.operator.manage`).
+    # Phase 4: Wartungs- und Monitoring-Werkzeuge der KI nur zusaetzlich zum
+    # jeweiligen Fachrecht (`server.maintenance.manage`, `server.monitoring.manage`,
+    # `monitoring.status_page.manage` bzw. `monitoring.operator.manage`).
     PermissionDef("ai.maintenance.manage",     "ai",      "KI-Wartungswerkzeuge für Wartungsmodus und Betreiber-Wartung nutzen"),
+    PermissionDef("ai.monitoring.manage",      "ai",      "Monitoring-Werkzeuge über die KI verwenden (Vorfälle, Prüfziele, Alarmkanäle, Statusseite)"),
     # OAuth-Provider-Konfiguration (Phase 4 — Social Login).
     # `secret_update` ist bewusst separat: erfordert zusaetzliche Audit-Bestaetigung.
     # `test` ist read-only, damit ein Operator ohne write-Rechte die Konfiguration pruefen kann.

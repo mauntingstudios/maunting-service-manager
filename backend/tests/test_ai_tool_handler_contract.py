@@ -529,7 +529,11 @@ def test_the_tool_catalogue_stays_within_a_stated_budget(
         # `passes` in `search_docs`/`read_docs`.
         # Stand: Konto-Abo-Pass-Planung (`propose_pass_plan_upsert`, 148 Katalog-Werkzeuge,
         # 151 in WERKZEUGE; ersetzt `propose_pass_draft` und `propose_pass_update`).
-        assert len(katalog) < 128_500, (
+        # Stand 20.12.2026 (Monitoring-KI-Werkzeuge): 5 Werkzeuge (`read_monitoring_overview`,
+        # `propose_monitoring_status_page`, `propose_monitoring_incident`,
+        # `propose_monitoring_target`, `propose_monitoring_alert_channel`, ~6.018 Zeichen,
+        # 159 in WERKZEUGE). Gemessen: max. 134.542 Zeichen Desktop-App / 129.430 Panel.
+        assert len(katalog) < 136_000, (
             f"Der Werkzeugkatalog der Herkunft '{herkunft}' ist auf "
             f"{len(katalog)} Zeichen gewachsen. Er geht in jeder Runde mit und "
             "taucht in keiner Budgetrechnung auf. Wer die Grenze anhebt, misst "

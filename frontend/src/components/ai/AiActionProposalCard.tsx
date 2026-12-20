@@ -2,6 +2,7 @@ import {
   Activity,
   AlertTriangle,
   Award,
+  Bell,
   Blocks,
   BookOpen,
   Bot,
@@ -136,14 +137,38 @@ const TATSACHEN: readonly string[] = [
   'destructive',
   'category',
   'summary',
+  'title',
+  'description',
+  'status',
+  'impact',
+  'incident_id',
+  'probe_type',
+  'target_url',
+  'target_host',
+  'target_port',
+  'check_interval_seconds',
+  'timeout_seconds',
+  'alert_failure_threshold',
+  'alert_recovery_threshold',
+  'alert_cooldown_seconds',
+  'channel_type',
+  'channel_id',
+  'domain',
+  'published',
+  'public_visible',
+  'email_address',
   'related_game_type',
   'sources_count',
   'is_published',
 ]
 
-function tatsachenZeilen(preview: Record<string, unknown>): [string, string][] {
+function tatsachenZeilen(
+  preview: Record<string, unknown>,
+  skipFields?: ReadonlySet<string>,
+): [string, string][] {
   const zeilen: [string, string][] = []
   for (const key of TATSACHEN) {
+    if (skipFields?.has(key)) continue
     const wert = preview[key]
     if (wert === undefined || wert === null || wert === '') continue
     if (Array.isArray(wert)) {
@@ -160,6 +185,25 @@ function tatsachenZeilen(preview: Record<string, unknown>): [string, string][] {
     }
   }
   return zeilen
+}
+
+function extractChangeEntries(
+  preview: Record<string, unknown>,
+): { field: string; before: string; after: string }[] {
+  if (!Array.isArray(preview.changes)) return []
+  const rows: { field: string; before: string; after: string }[] = []
+  for (const entry of preview.changes) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as { field?: unknown; before?: unknown; after?: unknown }
+    if (typeof rec.field === 'string' && rec.field) {
+      rows.push({
+        field: rec.field,
+        before: formatDiffValue(rec.before),
+        after: formatDiffValue(rec.after),
+      })
+    }
+  }
+  return rows
 }
 
 /** Werkzeuge, die vor Ausführung eine explizite Sicherheitsrückfrage verlangen. */
@@ -228,6 +272,13 @@ const TOOL_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   propose_team_member_remove: Trash2,
   propose_team_server_grants: ShieldCheck,
   propose_pass_plan_upsert: Award,
+  propose_server_maintenance: Wrench,
+  propose_operator_maintenance: Wrench,
+  propose_monitoring_status_page: Globe,
+  propose_monitoring_incident: AlertTriangle,
+  propose_monitoring_target: Activity,
+  propose_monitoring_alert_channel: Bell,
+  read_monitoring_overview: Activity,
 }
 
 function stripTone(
@@ -286,7 +337,9 @@ export function AiActionProposalCard({
   const operation = previewText(proposal.preview.operation ?? proposal.preview.aktion)
   const path = previewText(proposal.preview.path)
   const diff = previewText(proposal.preview.diff)
-  const tatsachen = tatsachenZeilen(proposal.preview as Record<string, unknown>)
+  const changeEntries = extractChangeEntries(proposal.preview as Record<string, unknown>)
+  const changedFields = new Set(changeEntries.map((entry) => entry.field))
+  const tatsachen = tatsachenZeilen(proposal.preview as Record<string, unknown>, changedFields)
   const unumkehrbar =
     UNUMKEHRBAR.includes(proposal.tool_name) || proposal.preview.destructive === true
   const Icon = TOOL_ICONS[proposal.tool_name] ?? Power
@@ -350,6 +403,7 @@ export function AiActionProposalCard({
   const showBody = isProposed || detailsOpen
   const hasCollapsibleDetails =
     tatsachen.length > 0 ||
+    changeEntries.length > 0 ||
     Boolean(operation) ||
     Boolean(proposal.reason) ||
     Boolean(proposal.expected_effect) ||
@@ -472,6 +526,23 @@ export function AiActionProposalCard({
               ))}
             </dl>
           )}
+          {changeEntries.length > 0 && (
+            <dl
+              aria-label={t('ai.actions.changesLabel')}
+              className="space-y-0.5 rounded-lg border border-outline-variant/25 bg-surface-container-lowest/60 px-2 py-1.5 text-xs"
+            >
+              {changeEntries.map((entry) => (
+                <div key={entry.field} className="flex flex-wrap items-baseline gap-x-1.5 min-w-0">
+                  <dt className="text-on-surface-variant shrink-0">
+                    {t(`ai.actions.fields.${entry.field}`, entry.field)}:
+                  </dt>
+                  <dd className="break-words font-medium text-on-surface">
+                    {entry.before} → {entry.after}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
           {(proposal.reason || proposal.expected_effect) && (
             <div className="space-y-0.5 text-xs text-on-surface-variant leading-snug">
               {proposal.reason && (
@@ -530,6 +601,7 @@ function summarizeProposalTarget(proposal: AiActionProposal): string {
   const preview = proposal.preview as Record<string, unknown>
   const parts = [
     previewText(preview.name),
+    previewText(preview.title),
     previewText(preview.server_name),
     previewText(preview.path),
     previewText(preview.username),
@@ -551,17 +623,9 @@ function formatDiffValue(value: unknown): string {
 
 function extractProposalDiffRows(proposal: AiActionProposal): string[] {
   const p = proposal.preview as Record<string, unknown>
-  const rows: string[] = []
-  if (Array.isArray(p.changes)) {
-    for (const entry of p.changes) {
-      if (entry && typeof entry === 'object') {
-        const rec = entry as { field?: unknown; before?: unknown; after?: unknown }
-        if (typeof rec.field === 'string') {
-          rows.push(`${rec.field}: ${formatDiffValue(rec.before)} → ${formatDiffValue(rec.after)}`)
-        }
-      }
-    }
-  }
+  const rows: string[] = extractChangeEntries(p).map(
+    (entry) => `${entry.field}: ${entry.before} → ${entry.after}`,
+  )
   if (p.vault_storage_gb_before !== undefined || p.vault_storage_gb_after !== undefined) {
     rows.push(
       `vault_storage_gb: ${formatDiffValue(p.vault_storage_gb_before)} → ${formatDiffValue(p.vault_storage_gb_after)}`,

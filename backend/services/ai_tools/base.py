@@ -228,8 +228,10 @@ def _require_no_arguments(tool_name: str, arguments: dict) -> None:
     if arguments:
         raise AiActionValidationError(f"{tool_name} akzeptiert keine Argumente")
 
-def _visible_servers(db: Session, user: User) -> list[Server]:
-    """Alle Server, die der Benutzer sehen darf — die Grundlage von `list_my_servers`.
+def _visible_servers(
+    db: Session, user: User, *, permission_key: str = "server.view"
+) -> list[Server]:
+    """Alle Server, auf denen der Benutzer ``permission_key`` haelt (Standard: `server.view`).
 
     Die Auflösung von Rollenrechten *und* einzeln delegierten Serverrechten
     liegt an genau einer Stelle — sie ist nur die Mengenfunktion und nicht die
@@ -237,8 +239,8 @@ def _visible_servers(db: Session, user: User) -> list[Server]:
     je Serverzeile rief. Sie lieferte dieselbe Menge, kostete aber drei Abfragen
     je Zeile, und der Deckel griff erst bei 60 *sichtbaren* Treffern: ein Kunde
     mit einem Server unter fünfhundert lief alle fünfhundert Zeilen durch, auf
-    dem Weg zum ersten Token. `list_visible_server_ids` beantwortet dieselbe
-    Frage gebündelt, einschließlich des Teamwegs.
+    dem Weg zum ersten Token. `list_server_ids_with_permission` beantwortet
+    dieselbe Frage gebündelt, einschließlich des Teamwegs.
 
     Die Obergrenze verhindert, dass ein Betreiber mit hunderten Servern die
     halbe Liste ins Kostenbudget des Benutzers schreibt. Sie steht jetzt in der
@@ -248,7 +250,7 @@ def _visible_servers(db: Session, user: User) -> list[Server]:
     # leere Liste heißt **keiner**. Die beiden zu verwechseln wäre in der einen
     # Richtung eine Rechteausweitung und in der anderen eine leere Liste für den
     # Betreiber.
-    ids = permission_service.list_visible_server_ids(db, user)
+    ids = permission_service.list_server_ids_with_permission(db, user, permission_key)
     if ids is not None and not ids:
         return []
     abfrage = db.query(Server)

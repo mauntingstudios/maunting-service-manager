@@ -1510,7 +1510,24 @@ async def _formular(
     finally:
         if eigener is not None:
             await eigener.aclose()
-    aufruf = next((ruf for ruf in usage.tool_calls if ruf.name == name), None)
+    kaputter_aufruf = next(
+        (ruf for ruf in usage.tool_calls if getattr(ruf, "parse_error", None)),
+        None,
+    )
+    aufruf = next(
+        (
+            ruf
+            for ruf in usage.tool_calls
+            if ruf.name == name and not getattr(ruf, "parse_error", None)
+        ),
+        None,
+    )
+    if aufruf is None and kaputter_aufruf is not None:
+        logger.info(
+            "Gedaechtnis: Werkzeugaufruf unparsebar parse_error=%s",
+            kaputter_aufruf.parse_error,
+        )
+        gescheitert = True
     return usage, aufruf, gescheitert
 
 

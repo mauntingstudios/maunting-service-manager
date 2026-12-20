@@ -16,6 +16,7 @@ const SECTIONS = [
   { id: 'maintenance', labelKey: 'docsMonitoring.nav.maintenance' },
   { id: 'statusPages', labelKey: 'docsMonitoring.nav.statusPages' },
   { id: 'quotas', labelKey: 'docsMonitoring.nav.quotas' },
+  { id: 'ai', labelKey: 'docsMonitoring.nav.ai' },
   { id: 'glossary', labelKey: 'docsMonitoring.nav.glossary' },
 ] as const
 
@@ -187,6 +188,14 @@ export function MonitoringDocs() {
           id="quotas"
           title={t('docsMonitoring.sections.quotas.title')}
           intro={t('docsMonitoring.sections.quotas.body')}
+        />
+      </section>
+
+      <section className="space-y-4">
+        <SectionHeading
+          id="ai"
+          title={t('docsMonitoring.sections.ai.title')}
+          intro={t('docsMonitoring.sections.ai.body')}
         />
       </section>
 

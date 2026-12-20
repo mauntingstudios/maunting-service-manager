@@ -100,6 +100,16 @@ DOMAIN_PACKS: dict[str, frozenset[str]] = {
         "propose_team_member_remove",
         "propose_team_server_grants",
     }),
+    "monitoring": frozenset({
+        "read_monitoring_overview",
+        "read_maintenance_windows",
+        "propose_monitoring_status_page",
+        "propose_monitoring_incident",
+        "propose_monitoring_target",
+        "propose_monitoring_alert_channel",
+        "propose_server_maintenance",
+        "propose_operator_maintenance",
+    }),
 }
 
 

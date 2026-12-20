@@ -333,4 +333,61 @@ describe('AiActionProposalCard', () => {
     expect(screen.getByText(/Der Port kollidiert/)).toBeInTheDocument()
     expect(screen.getByText(/\+port=2402/)).toBeInTheDocument()
   })
+
+  it('rendert Monitoring-Vorschau mit Zieldaten, Alt-Neu-Änderungen und maskiertem Webhook', () => {
+    const targetCreateProposal: AiActionProposal = {
+      ...proposal,
+      id: 'proposal-mon-target-create',
+      server_id: null,
+      tool_name: 'propose_monitoring_target',
+      preview: {
+        operation: 'monitoring_target',
+        action: 'create',
+        scope: 'operator',
+        name: 'API Health',
+        probe_type: 'http',
+        target_url: 'https://api.example.com/health',
+        check_interval_seconds: 60,
+        alert_failure_threshold: 4,
+      },
+      reason: 'Neues Prüfziel anlegen.',
+      expected_effect: 'Überwacht die API alle 60 Sekunden.',
+    }
+    const { unmount } = render(
+      <AiActionProposalCard proposal={targetCreateProposal} onChange={vi.fn()} />,
+    )
+
+    expect(screen.getByText('https://api.example.com/health')).toBeInTheDocument()
+    expect(screen.getByText('Ziel-URL')).toBeInTheDocument()
+    expect(screen.getByText('Alarmschwelle (Fehlschläge)')).toBeInTheDocument()
+    expect(screen.getByText('4')).toBeInTheDocument()
+    unmount()
+
+    const statusUpdateProposal: AiActionProposal = {
+      ...proposal,
+      id: 'proposal-mon-status-update',
+      server_id: null,
+      tool_name: 'propose_monitoring_status_page',
+      preview: {
+        operation: 'monitoring_status_page',
+        action: 'update',
+        scope: 'operator',
+        title: 'Status Neu',
+        description: 'Aktuelle Lage',
+        alert_failure_threshold: 5,
+        changes: [
+          { field: 'title', before: 'Status Alt', after: 'Status Neu' },
+          { field: 'description', before: 'Alt', after: 'Aktuelle Lage' },
+          { field: 'alert_failure_threshold', before: 3, after: 5 },
+        ],
+      },
+      reason: 'Statusseite aktualisieren.',
+      expected_effect: 'Titel, Beschreibung und Schwelle werden angepasst.',
+    }
+    render(<AiActionProposalCard proposal={statusUpdateProposal} onChange={vi.fn()} />)
+
+    expect(screen.getByText('Status Alt → Status Neu')).toBeInTheDocument()
+    expect(screen.getByText('Alt → Aktuelle Lage')).toBeInTheDocument()
+    expect(screen.getByText('3 → 5')).toBeInTheDocument()
+  })
 })

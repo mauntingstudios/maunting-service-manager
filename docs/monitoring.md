@@ -120,6 +120,7 @@ available.
 | `server.monitoring.manage` | server | Manage monitoring targets for a server |
 | `server.maintenance.manage` | server | Start, schedule and end customer maintenance windows for a server |
 | `ai.maintenance.manage` | global | Use AI maintenance tools (together with the matching domain permission) |
+| `ai.monitoring.manage` | global | Use AI monitoring tools (incidents, targets, alert channels and status page, together with the matching domain permission) |
 
 Owners bypass permission checks. Team delegation through `team_server_grants`
 remains capped by the founder's direct permission: a member has
@@ -316,6 +317,18 @@ The AI uses three tools (`read_maintenance_windows` read-only; both write tools 
 Both write tools are in `ALWAYS_CONFIRM_TOOLS` and always require a user click, even with autonomy or voice mode enabled. They are excluded from Guardian healing tools and scheduled AI tasks. The confirmation card displays action, scope, target, and `starts_at`/`ends_at`.
 
 When starting or scheduling, `create_calendar_event` (`event_type` `server`/`node`, otherwise `personal`) and `create_note` can optionally invoke the existing calendar and notes services with their own permissions (`calendar.use`, `notes.use`). Missing permissions or side-effect errors never block or silently abort maintenance; the response returns an explicit warning. Recurrence is not part of `MonitoringMaintenanceWindow`.
+
+### Monitoring via AI
+
+For monitoring outside maintenance, the AI follows the same rules as the panel: it inherits only the signed-in user's permissions and acts only when both `ai.monitoring.manage` and the matching domain permission (`monitoring.operator.manage`, `monitoring.status_page.manage`, or `server.monitoring.manage`) plus the scope switch are active:
+
+- `read_monitoring_overview` (`global_read`): reads status page, incidents, targets, alert channels, deliveries, and quotas for permitted scopes (operator and/or customer).
+- `propose_monitoring_status_page`: proposes status page settings updates (title, description, visibility, alert thresholds) as well as setting, verifying, or removing a custom domain.
+- `propose_monitoring_incident`: creates manual incidents or updates/resolves them (`investigating`, `identified`, `monitoring`, `resolved`).
+- `propose_monitoring_target`: creates, updates, or deletes monitoring targets (free operator `http`/`tcp` targets or customer server targets; managed operator targets remain read-only).
+- `propose_monitoring_alert_channel`: creates, updates, deletes, or tests email and Discord alert channels (Discord webhook URLs are never exposed in previews, logs, or responses).
+
+All four write tools are marked `immer_bestaetigen=True` (confirmation card / batch confirmation, never autonomous) and execute the same backend service functions as `routers/monitoring.py`.
 
 ## Alert Channels and Delivery
 

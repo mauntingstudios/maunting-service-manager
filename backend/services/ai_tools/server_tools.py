@@ -52,6 +52,7 @@ from services.ai_tools.geo_tools import GEO_DEFINITIONEN as _GEO_DEFINITIONEN
 from services.ai_tools.cloudflare_read_tools import DEFINITIONEN as _CLOUDFLARE_DEFINITIONEN
 from services.ai_tools.project_tools import DEFINITIONEN as _PROJECT_DEFINITIONEN
 from services.ai_tools.global_write_tools import DEFINITIONEN as _GLOBAL_WRITE_DEFINITIONEN
+from services.ai_tools.monitoring_tools import DEFINITIONEN as _MONITORING_DEFINITIONEN
 from services.ai_tools.server_write_tools import (
     MODPACK_DEFINITIONEN as _MODPACK_DEFINITIONEN,
     SERVER_WRITE_DEFINITIONEN as _SERVER_WRITE_DEFINITIONEN,
@@ -297,6 +298,7 @@ def _global_tool_definitions() -> list[dict]:
         *_MEMORY_DEFINITIONEN,
         *_PANEL_REST_DEFINITIONEN,
         *_GLOBAL_WRITE_DEFINITIONEN,
+        *_MONITORING_DEFINITIONEN,
         *_MODPACK_DEFINITIONEN,
         *_TASK_DEFINITIONEN,
         *_PERSONAL_DEFINITIONEN,
@@ -422,6 +424,39 @@ def angebotene_werkzeuge(db: Session, user: User) -> frozenset[str]:
             )
             if not (has_ai_maint and (has_op_maint or has_panel_access or has_cust_maint)):
                 verfuegbar.discard("read_maintenance_windows")
+
+    # Monitoring-Werkzeuge brauchen immer `ai.monitoring.manage` UND das
+    # jeweilige Fachrecht sowie das passende aktive Modul (Betreiber/Kunde).
+    _mon_tools = {
+        "read_monitoring_overview",
+        "propose_monitoring_status_page",
+        "propose_monitoring_incident",
+        "propose_monitoring_target",
+        "propose_monitoring_alert_channel",
+    }
+    if verfuegbar & _mon_tools:
+        op_on = monitoring_operator_enabled(db=db)
+        cust_on = monitoring_customer_enabled(db=db)
+        has_ai_mon = permission_service.has_global_permission(db, user, "ai.monitoring.manage")
+        has_op_mon = op_on and permission_service.has_global_permission(
+            db, user, "monitoring.operator.manage"
+        )
+        has_cust_page = cust_on and permission_service.has_global_permission(
+            db, user, "monitoring.status_page.manage"
+        )
+        has_cust_srv = cust_on and permission_service.has_permission_anywhere(
+            db, user, "server.monitoring.manage"
+        )
+        if not (has_ai_mon and (has_op_mon or has_cust_page or has_cust_srv)):
+            verfuegbar.discard("read_monitoring_overview")
+        if not (has_ai_mon and (has_op_mon or has_cust_page)):
+            verfuegbar -= {
+                "propose_monitoring_status_page",
+                "propose_monitoring_incident",
+                "propose_monitoring_alert_channel",
+            }
+        if not (has_ai_mon and (has_op_mon or has_cust_srv)):
+            verfuegbar.discard("propose_monitoring_target")
     if not is_guardian_ai_enabled(db=db):
         verfuegbar -= GUARDIAN_TOOLS
 

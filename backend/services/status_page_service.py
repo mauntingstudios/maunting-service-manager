@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1225,6 +1225,46 @@ def robots_txt(*, request: Request | None = None) -> str:
     if base:
         lines.append(f"Sitemap: {base}/status/sitemap.xml")
     return "\n".join(lines) + "\n"
+
+
+_PAGE_TITLE_MAX = 160
+_PAGE_DESCRIPTION_MAX = 500
+
+
+def _clean_page_text(value: str | None, *, field: str, max_length: int) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if len(cleaned) > max_length:
+        raise HTTPException(status_code=400, detail=f"{field} ist zu lang.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise HTTPException(status_code=400, detail=f"Ungueltige Zeichen in {field}.")
+    return cleaned
+
+
+def apply_status_page_update(
+    db: Session, page: MonitoringStatusPage, req: Any
+) -> MonitoringStatusPage:
+    """Wendet gepruefte Statusseiten-Aenderungen (Titel, Beschreibung, Sichtbarkeit, Schwellen) an."""
+    if req.title is not None:
+        page.title = _clean_page_text(req.title, field="Titel", max_length=_PAGE_TITLE_MAX) or None
+    if req.description is not None:
+        page.description = (
+            _clean_page_text(req.description, field="Beschreibung", max_length=_PAGE_DESCRIPTION_MAX)
+            or None
+        )
+    if req.published is not None:
+        page.published = bool(req.published)
+    provided = req.model_fields_set
+    for field in (
+        "alert_failure_threshold",
+        "alert_recovery_threshold",
+        "alert_cooldown_seconds",
+    ):
+        if field in provided:
+            setattr(page, field, getattr(req, field))
+    db.flush()
+    return page
 
 
 def page_admin_payload(db: Session, page: MonitoringStatusPage, *, user: User | None = None, request: Request | None = None) -> dict[str, Any]:

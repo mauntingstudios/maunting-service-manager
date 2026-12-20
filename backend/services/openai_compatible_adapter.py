@@ -39,6 +39,7 @@ MAX_STREAM_SECONDS = 300.0
 # das Router-Failover nicht volle fuenf Minuten auf.
 MAX_FIRST_DATA_SECONDS = 45.0
 MAX_STREAM_FRAMES = 20_000
+MAX_CORRUPT_SSE_FRAMES = 5
 # Fremdtext aus einem Fehler-Body. Bewusst knapp: er soll die Ursache benennen,
 # nicht eine fremde Seite in unsere Oberflaeche kopieren.
 MAX_PROVIDER_ERROR_BODY_BYTES = 4_096
@@ -171,6 +172,121 @@ class ProviderToolCall:
     name: str
     arguments: dict
     thought_signature: str | None = None
+    parse_error: str | None = None
+
+
+def parse_stream_frame(
+    raw: Any,
+    *,
+    corrupt_frames: int,
+    source: str,
+    detail: str | None = None,
+) -> tuple[dict | None, int]:
+    """Parst einen einzelnen JSON-Stream-Frame; ueberspringt vereinzelte kaputte Frames.
+
+    Erst ab mehr als ``MAX_CORRUPT_SSE_FRAMES`` kaputten Frames bricht der Stream
+    mit ``AI_PROVIDER_PROTOCOL_ERROR`` ab.
+    """
+    try:
+        frame = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        corrupt_frames += 1
+        logger.warning("%s skipped corrupt frame count=%d", source, corrupt_frames)
+        if corrupt_frames > MAX_CORRUPT_SSE_FRAMES:
+            raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR", detail=detail) from exc
+        return None, corrupt_frames
+    if not isinstance(frame, dict):
+        corrupt_frames += 1
+        logger.warning("%s skipped non-object frame count=%d", source, corrupt_frames)
+        if corrupt_frames > MAX_CORRUPT_SSE_FRAMES:
+            raise AiProviderRequestError(
+                "AI_PROVIDER_PROTOCOL_ERROR",
+                detail=detail or "Ungültiger Stream-Frame (kein Objekt)",
+            )
+        return None, corrupt_frames
+    return frame, corrupt_frames
+
+
+def baue_tool_aufruf(
+    *,
+    call_id: str | None,
+    name: str | None,
+    raw_arguments: Any,
+    fallback_id: str | None = None,
+    thought_signature: str | None = None,
+) -> ProviderToolCall:
+    """Baut einen ``ProviderToolCall`` — bei Formfehlern mit ``parse_error`` statt Abbruch.
+
+    Unvollstaendige oder unparsebare Werkzeugaufrufe des Modells (fehlender Name,
+    kaputtes JSON, Nicht-Objekt-Argumente) beenden nicht den Lauf per
+    ``AI_PROVIDER_PROTOCOL_ERROR``: sie gehen mit ``arguments={}`` und gesetztem
+    ``parse_error`` an die Engine, die dem Modell einen Tool-Fehler zurueckgibt.
+    """
+    clean_id = call_id.strip() if isinstance(call_id, str) else ""
+    if not clean_id:
+        clean_id = fallback_id or f"call_{uuid.uuid4().hex[:8]}"
+    clean_name = name.strip() if isinstance(name, str) else ""
+    if not clean_name:
+        return ProviderToolCall(
+            id=clean_id,
+            name="",
+            arguments={},
+            thought_signature=thought_signature,
+            parse_error="missing_name",
+        )
+    if isinstance(raw_arguments, dict):
+        return ProviderToolCall(
+            id=clean_id,
+            name=clean_name,
+            arguments=raw_arguments,
+            thought_signature=thought_signature,
+        )
+    if raw_arguments is None:
+        return ProviderToolCall(
+            id=clean_id,
+            name=clean_name,
+            arguments={},
+            thought_signature=thought_signature,
+        )
+    if not isinstance(raw_arguments, str):
+        return ProviderToolCall(
+            id=clean_id,
+            name=clean_name,
+            arguments={},
+            thought_signature=thought_signature,
+            parse_error="arguments_not_object",
+        )
+    if not raw_arguments.strip():
+        return ProviderToolCall(
+            id=clean_id,
+            name=clean_name,
+            arguments={},
+            thought_signature=thought_signature,
+        )
+    try:
+        parsed = json.loads(raw_arguments)
+    except (TypeError, json.JSONDecodeError):
+        return ProviderToolCall(
+            id=clean_id,
+            name=clean_name,
+            arguments={},
+            thought_signature=thought_signature,
+            parse_error="invalid_json",
+        )
+    if not isinstance(parsed, dict):
+        return ProviderToolCall(
+            id=clean_id,
+            name=clean_name,
+            arguments={},
+            thought_signature=thought_signature,
+            parse_error="arguments_not_object",
+        )
+    return ProviderToolCall(
+        id=clean_id,
+        name=clean_name,
+        arguments=parsed,
+        thought_signature=thought_signature,
+    )
 
 
 def schluesselkopf(
@@ -1317,6 +1433,8 @@ async def stream_chat_completion(
             # stirbt, hat trotzdem stattgefunden.
             usage.anfragen += 1
             saw_done = False
+            valid_frames = 0
+            corrupt_frames = 0
             tool_buffers: dict[int, dict[str, Any]] = {}
             seen_tool_starts: set[int] = set()
             emitted_tool_calls: set[int] = set()
@@ -1324,37 +1442,13 @@ async def stream_chat_completion(
 
             def fertiger_aufruf(index: int) -> ProviderToolCall:
                 item = tool_buffers[index]
-                name = item.get("name")
-                if not name:
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR", detail="Tool-Call ohne Namen empfangen")
-                call_id = item.get("id") or f"call_{index}_{uuid.uuid4().hex[:8]}"
-                raw_args = item.get("arguments") or "{}"
-                if isinstance(raw_args, dict):
-                    arguments = raw_args
-                else:
-                    try:
-                        arguments = json.loads(raw_args)
-                    except json.JSONDecodeError as exc:
-                        # Durch `_kurzfassung` wie jeder andere Fremdtext auch.
-                        # Werkzeugname **und** Argumente stammen aus der Ausgabe
-                        # des Modells, und das Modell hat in derselben Runde
-                        # Logzeilen, Dateiinhalte oder Websuchtreffer gelesen.
-                        # Hier gingen beide roh in `detail` — an der Redaktion
-                        # vorbei, die die Klasse in ihrem eigenen Namen zusagt.
-                        raise AiProviderRequestError(
-                            "AI_PROVIDER_PROTOCOL_ERROR",
-                            detail=_kurzfassung(
-                                f"Ungültige JSON-Argumente für {name}: {str(raw_args)[:100]}"
-                            ),
-                        ) from exc
-                if not isinstance(arguments, dict):
-                    raise AiProviderRequestError(
-                        "AI_PROVIDER_PROTOCOL_ERROR",
-                        detail=_kurzfassung(f"Tool-Argumente für {name} sind kein Objekt"),
-                    )
                 thought_sig = item.get("thought_signature") or last_seen_thought_signature
-                return ProviderToolCall(
-                    id=call_id, name=name, arguments=arguments, thought_signature=thought_sig
+                return baue_tool_aufruf(
+                    call_id=item.get("id"),
+                    name=item.get("name"),
+                    raw_arguments=item.get("arguments"),
+                    fallback_id=f"call_{index}_{uuid.uuid4().hex[:8]}",
+                    thought_signature=thought_sig,
                 )
             async for line in _iter_sse_lines(response, deadline=deadline):
                 if time.monotonic() > deadline:
@@ -1381,13 +1475,15 @@ async def stream_chat_completion(
                 if payload == "[DONE]":
                     saw_done = True
                     break
-                try:
-                    frame = json.loads(payload)
-                except (TypeError, json.JSONDecodeError) as exc:
-                    raise AiProviderRequestError(
-                        "AI_PROVIDER_PROTOCOL_ERROR",
-                        detail=_kurzfassung(f"Ungültiger SSE-Frame: {payload[:100]}"),
-                    ) from exc
+                frame, corrupt_frames = parse_stream_frame(
+                    payload,
+                    corrupt_frames=corrupt_frames,
+                    source=f"AI provider stream provider_id={getattr(provider, 'id', None)}",
+                    detail=_kurzfassung(f"Ungültiger SSE-Frame: {payload[:100]}"),
+                )
+                if frame is None:
+                    continue
+                valid_frames += 1
                 usage_uebernehmen(usage, frame.get("usage"))
                 frame_sig = extract_thought_signature(frame)
                 if frame_sig:
@@ -1421,10 +1517,18 @@ async def stream_chat_completion(
                 if isinstance(tool_deltas, list):
                     for default_idx, item in enumerate(tool_deltas):
                         if not isinstance(item, dict):
-                            raise AiProviderRequestError(
-                                "AI_PROVIDER_PROTOCOL_ERROR",
-                                detail=f"Tool-Call-Eintrag ist kein Objekt: {type(item).__name__}",
+                            corrupt_frames += 1
+                            logger.warning(
+                                "AI provider skipped non-object tool delta provider_id=%s count=%d",
+                                provider.id,
+                                corrupt_frames,
                             )
+                            if corrupt_frames > MAX_CORRUPT_SSE_FRAMES:
+                                raise AiProviderRequestError(
+                                    "AI_PROVIDER_PROTOCOL_ERROR",
+                                    detail=f"Tool-Call-Eintrag ist kein Objekt: {type(item).__name__}",
+                                )
+                            continue
                         raw_idx = item.get("index")
                         idx = raw_idx if isinstance(raw_idx, int) else default_idx
                         buffer = tool_buffers.setdefault(
@@ -1533,7 +1637,13 @@ async def stream_chat_completion(
                         call = fertiger_aufruf(index)
                         emitted_tool_calls.add(index)
                         usage.tool_calls.append(call)
-                        yield StreamChunk("tool_ready", tool_call=call)
+                        if call.parse_error is None:
+                            yield StreamChunk("tool_ready", tool_call=call)
+            if valid_frames == 0 and corrupt_frames > 0:
+                raise AiProviderRequestError(
+                    "AI_PROVIDER_PROTOCOL_ERROR",
+                    detail="Keine verwertbaren SSE-Frames empfangen",
+                )
             if not saw_done:
                 raise AiProviderRequestError("AI_PROVIDER_STREAM_INCOMPLETE")
             if splitter is not None:
@@ -1553,7 +1663,8 @@ async def stream_chat_completion(
                 call = fertiger_aufruf(index)
                 emitted_tool_calls.add(index)
                 usage.tool_calls.append(call)
-                yield StreamChunk("tool_ready", tool_call=call)
+                if call.parse_error is None:
+                    yield StreamChunk("tool_ready", tool_call=call)
     except AiProviderConfigurationError:
         raise
     except AiProviderRequestError:

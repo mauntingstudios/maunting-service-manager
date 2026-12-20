@@ -513,8 +513,8 @@ def benutzer_mit_recht(db: Session, kandidaten: list[User], key: str) -> set[int
     return treffer
 
 
-def _team_visible_server_ids(db: Session, user: User) -> set[int]:
-    """Server, die dieser Benutzer ueber ein Team sehen darf.
+def _team_server_ids_with_permission(db: Session, user: User, key: str) -> set[int]:
+    """Server, auf denen dieser Benutzer das Recht ``key`` ueber ein Team haelt.
 
     Dieselbe Obergrenze wie in `_team_server_permission`, nur mengenweise. Ohne
     diese Ergaenzung saehe ein Teammitglied den Server im Detail (weil dort
@@ -534,7 +534,7 @@ def _team_visible_server_ids(db: Session, user: User) -> set[int]:
         .join(TeamMember, TeamMember.team_id == Team.id)
         .filter(
             TeamMember.user_id == user.id,
-            TeamServerGrant.permission_key == "server.view",
+            TeamServerGrant.permission_key == key,
         )
         .distinct()
         .all()
@@ -546,7 +546,7 @@ def _team_visible_server_ids(db: Session, user: User) -> set[int]:
     # Schleife sitzt im 5-Sekunden-Poll der Serverliste jedes Teammitglieds.
     hoster_ids = hoster_customer_server_ids(db)
     owners: dict[int, User | None] = {}
-    visible: set[int] = set()
+    allowed: set[int] = set()
     for team_id, owner_user_id, rollen_aktiv, server_id, member_id, team_role_id in rows:
         if owner_user_id == user.id:
             continue
@@ -554,52 +554,54 @@ def _team_visible_server_ids(db: Session, user: User) -> set[int]:
             owners[owner_user_id] = db.get(User, owner_user_id)
         owner = owners[owner_user_id]
         if owner is not None and direct_server_permission(
-            db, owner, server_id, "server.view", hoster_ids=hoster_ids
+            db, owner, server_id, key, hoster_ids=hoster_ids
         ):
             if _member_has_role_server_grant(
-                db, team_id, member_id, team_role_id, server_id, "server.view",
+                db, team_id, member_id, team_role_id, server_id, key,
                 rollen_aktiv=rollen_aktiv,
             ):
-                visible.add(server_id)
-    return visible
+                allowed.add(server_id)
+    return allowed
 
 
-def list_visible_server_ids(db: Session, user: User) -> list[int] | None:
-    """Server-IDs, die der User sehen darf. None = alle (Owner/pauschale Rolle)."""
+def _team_visible_server_ids(db: Session, user: User) -> set[int]:
+    return _team_server_ids_with_permission(db, user, "server.view")
+
+
+def list_server_ids_with_permission(db: Session, user: User, key: str) -> list[int] | None:
+    """Server-IDs, auf denen der User ``key`` haelt. None = alle (Owner/pauschale Rolle mit Hoster-Sicht)."""
     if user.is_owner:
         return None
     pauschal = False
     granted_keys = rollenrechte(db, user)
-    if granted_keys:
-        if "server.view" in granted_keys:
-            if HOSTER_CUSTOMERS_VIEW_KEY in granted_keys:
-                return None
-            pauschal = True
-    # Nur Server, fuer die explizit `server.view` delegiert wurde, sind sichtbar.
-    # So bleibt die Liste konsistent mit dem Detail-Endpoint (der ebenfalls
-    # `server.view` prueft) — kein "sehe Server im Listing, kriege aber 403 im Detail".
+    if granted_keys and key in granted_keys:
+        if HOSTER_CUSTOMERS_VIEW_KEY in granted_keys:
+            return None
+        pauschal = True
     rows = (
         db.query(ServerPermission.server_id)
         .filter(
             ServerPermission.user_id == user.id,
-            ServerPermission.permission_key == "server.view",
+            ServerPermission.permission_key == key,
         )
         .distinct()
         .all()
     )
-    visible = {r[0] for r in rows} | _team_visible_server_ids(db, user)
+    allowed = {r[0] for r in rows} | _team_server_ids_with_permission(db, user, key)
     if pauschal:
-        # Pauschales `server.view` ohne den Hoster-Key: alle Server ausser den
-        # Kundenservern — vereinigt mit den Delegationen, damit ein Support-
-        # Mitarbeiter, der selbst Kunde ist, seinen eigenen Server behaelt.
+        # Pauschales Recht ohne Hoster-Key: alle Server ausser den Kundenservern
+        # — vereinigt mit direkten/Team-Delegationen fuer eigene Server.
         hoster_ids = hoster_customer_server_ids(db)
         alle = db.query(Server.id)
         if hoster_ids:
             alle = alle.filter(Server.id.notin_(hoster_ids))
-        visible |= {r[0] for r in alle.all()}
-    # Sortiert, damit die Reihenfolge nicht von der Mengenimplementierung
-    # abhaengt — Tests und Oberflaeche sollen dasselbe sehen.
-    return sorted(visible)
+        allowed |= {r[0] for r in alle.all()}
+    return sorted(allowed)
+
+
+def list_visible_server_ids(db: Session, user: User) -> list[int] | None:
+    """Server-IDs, die der User sehen darf. None = alle (Owner/pauschale Rolle)."""
+    return list_server_ids_with_permission(db, user, "server.view")
 
 
 def list_visible_servers(db: Session, user: User) -> list[Server]:

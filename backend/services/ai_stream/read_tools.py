@@ -743,7 +743,9 @@ def _fruehstart_lesewerkzeug_erlaubt(
     from services.ai_intent_classifier import is_side_effect_free
 
     if (
-        call.name not in angebotene_werkzeuge
+        getattr(call, "parse_error", None)
+        or not call.name
+        or call.name not in angebotene_werkzeuge
         or not is_side_effect_free(call.name)
         or not _gueltige_spekulative_argumente(call)
         or ai_run_broker.lauf_status(run_id) != "running"
@@ -837,7 +839,7 @@ def _aufrufnachricht(calls, text: str | None = None) -> dict:
             "id": call.id,
             "type": "function",
             "function": {
-                "name": call.name,
+                "name": (call.name or "").strip() or "invalid_tool_call",
                 "arguments": (
                     json.dumps(call.arguments, ensure_ascii=True)
                     if isinstance(call.arguments, dict)

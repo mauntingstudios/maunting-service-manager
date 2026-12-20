@@ -312,81 +312,6 @@ def _lauf_wecken(db: Session, run_id: str | None) -> None:
         )
 
 
-@router.post(
-    "/actions/{proposal_id}/execute",
-    response_model=AiActionExecuteResponse,
-)
-def execute_action(
-    proposal_id: str,
-    payload: AiActionExecuteRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_global("ai.chat.use")),
-    _: None = Depends(verify_csrf),
-) -> AiActionExecuteResponse:
-    # Vor dem `try` gesetzt, weil der `except`-Zweig ihn liest — und der kann
-    # jetzt schon beim Nachschlagen greifen.
-    run_id: str | None = None
-    try:
-        # Den Lauf **vorher** merken: scheitert die Ausfuehrung, ist die Zeile
-        # danach zurueckgerollt und neu geladen, und der Verweis waere
-        # umstaendlich wiederzubeschaffen.
-        #
-        # Das Nachschlagen steht ausdruecklich **im** `try`. Solange
-        # `owned_proposal` bei fehlendem Recht nur `None` zurueckgab, war es
-        # davor gefahrlos; seit es `AI_ACTION_ACCESS_REVOKED` wirft, waere das
-        # ein ungefangener Fehler und aus einer 403 wuerde eine 500.
-        vorab = ai_proposal_service.owned_proposal(db, proposal_id, user)
-        run_id = vorab.run_id if vorab is not None else None
-        proposal, result = ai_proposal_service.execute_proposal(
-            db,
-            proposal_id=proposal_id,
-            user=user,
-            confirmation_token=payload.confirmation_token.get_secret_value(),
-        )
-        antwort = AiActionExecuteResponse(
-            proposal=proposal_response(proposal), result=result
-        )
-        _lauf_wecken(db, proposal.run_id or run_id)
-        return antwort
-    except ai_action_errors.AiActionStateError as exc:
-        db.rollback()
-        # Der Fehlschlag ist bereits an der Vorschlagszeile festgehalten
-        # (`execute_proposal` committet ihn, bevor es wirft). Der Lauf darf ihn
-        # deshalb erfahren und den Benutzer unterrichten.
-        _lauf_wecken(db, run_id)
-        raise _state_error(exc) from exc
-    except DisSidecarError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=503, detail="ai.errors.codes.AI_ACTION_STORE_UNAVAILABLE"
-        ) from exc
-
-
-@router.post(
-    "/actions/{proposal_id}/reject",
-    response_model=AiActionProposalResponse,
-)
-def reject_action(
-    proposal_id: str,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_global("ai.chat.use")),
-    _: None = Depends(verify_csrf),
-) -> AiActionProposalResponse:
-    run_id: str | None = None
-    try:
-        vorab = ai_proposal_service.owned_proposal(db, proposal_id, user)
-        run_id = vorab.run_id if vorab is not None else None
-        proposal = ai_proposal_service.reject_proposal(
-            db, proposal_id=proposal_id, user=user
-        )
-        _lauf_wecken(db, proposal.run_id or run_id)
-        return proposal_response(proposal)
-    except ai_action_errors.AiActionStateError as exc:
-        db.rollback()
-        _lauf_wecken(db, run_id)
-        raise _state_error(exc) from exc
-
-
 def _dedupe_ids(ids: list[str]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -398,6 +323,9 @@ def _dedupe_ids(ids: list[str]) -> list[str]:
     return out
 
 
+# Statische Batch-Routen muessen vor `/actions/{proposal_id}/execute` und
+# `/actions/{proposal_id}/reject` stehen, sonst faengt `{proposal_id}="batch"`
+# beide Routen ab.
 @router.post(
     "/actions/batch/execute",
     response_model=AiActionBatchResponse,
@@ -599,4 +527,79 @@ def reject_actions_batch(
         rejected_count=rejected,
         failed_count=failed,
     )
+
+
+@router.post(
+    "/actions/{proposal_id}/execute",
+    response_model=AiActionExecuteResponse,
+)
+def execute_action(
+    proposal_id: str,
+    payload: AiActionExecuteRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiActionExecuteResponse:
+    # Vor dem `try` gesetzt, weil der `except`-Zweig ihn liest — und der kann
+    # jetzt schon beim Nachschlagen greifen.
+    run_id: str | None = None
+    try:
+        # Den Lauf **vorher** merken: scheitert die Ausfuehrung, ist die Zeile
+        # danach zurueckgerollt und neu geladen, und der Verweis waere
+        # umstaendlich wiederzubeschaffen.
+        #
+        # Das Nachschlagen steht ausdruecklich **im** `try`. Solange
+        # `owned_proposal` bei fehlendem Recht nur `None` zurueckgab, war es
+        # davor gefahrlos; seit es `AI_ACTION_ACCESS_REVOKED` wirft, waere das
+        # ein ungefangener Fehler und aus einer 403 wuerde eine 500.
+        vorab = ai_proposal_service.owned_proposal(db, proposal_id, user)
+        run_id = vorab.run_id if vorab is not None else None
+        proposal, result = ai_proposal_service.execute_proposal(
+            db,
+            proposal_id=proposal_id,
+            user=user,
+            confirmation_token=payload.confirmation_token.get_secret_value(),
+        )
+        antwort = AiActionExecuteResponse(
+            proposal=proposal_response(proposal), result=result
+        )
+        _lauf_wecken(db, proposal.run_id or run_id)
+        return antwort
+    except ai_action_errors.AiActionStateError as exc:
+        db.rollback()
+        # Der Fehlschlag ist bereits an der Vorschlagszeile festgehalten
+        # (`execute_proposal` committet ihn, bevor es wirft). Der Lauf darf ihn
+        # deshalb erfahren und den Benutzer unterrichten.
+        _lauf_wecken(db, run_id)
+        raise _state_error(exc) from exc
+    except DisSidecarError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503, detail="ai.errors.codes.AI_ACTION_STORE_UNAVAILABLE"
+        ) from exc
+
+
+@router.post(
+    "/actions/{proposal_id}/reject",
+    response_model=AiActionProposalResponse,
+)
+def reject_action(
+    proposal_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_global("ai.chat.use")),
+    _: None = Depends(verify_csrf),
+) -> AiActionProposalResponse:
+    run_id: str | None = None
+    try:
+        vorab = ai_proposal_service.owned_proposal(db, proposal_id, user)
+        run_id = vorab.run_id if vorab is not None else None
+        proposal = ai_proposal_service.reject_proposal(
+            db, proposal_id=proposal_id, user=user
+        )
+        _lauf_wecken(db, proposal.run_id or run_id)
+        return proposal_response(proposal)
+    except ai_action_errors.AiActionStateError as exc:
+        db.rollback()
+        _lauf_wecken(db, run_id)
+        raise _state_error(exc) from exc
 

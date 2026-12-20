@@ -158,4 +158,32 @@ describe('PermissionEditor', () => {
       expect(schalter).toBeDisabled()
     }
   })
+
+  it('zeigt das KI-Monitoring-Recht unter KI-Rechte auf Deutsch und Englisch', async () => {
+    const onChange = vi.fn()
+    const perms: PermissionDef[] = [
+      { key: 'ai.monitoring.manage', group: 'ai', label: 'Monitoring-Werkzeuge über die KI verwenden' },
+    ]
+    const { unmount } = render(
+      <PermissionEditor permissions={perms} selected={new Set<string>()} onChange={onChange} />,
+    )
+
+    expect(screen.getByText('KI-Rechte')).toBeInTheDocument()
+    const deSwitch = screen.getByRole('switch', { name: 'Monitoring-Werkzeuge verwenden erlauben' })
+    expect(deSwitch).toBeInTheDocument()
+    expect(screen.getByText(/Vorfälle, Prüfziele, Alarmkanäle und die Statusseite/)).toBeInTheDocument()
+
+    fireEvent.click(deSwitch)
+    expect(onChange).toHaveBeenLastCalledWith(new Set(['ai.monitoring.manage']))
+    unmount()
+
+    await i18n.changeLanguage('en')
+    render(<PermissionEditor permissions={perms} selected={new Set(['ai.monitoring.manage'])} onChange={onChange} />)
+    expect(screen.getByText('AI permissions')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Allow Use AI monitoring tools' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    expect(screen.getByText(/incidents, targets, alert channels, and status page/)).toBeInTheDocument()
+  })
 })

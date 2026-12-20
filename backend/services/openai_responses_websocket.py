@@ -43,6 +43,8 @@ from services.openai_compatible_adapter import (
     _ganzzahl,
     _kurzfassung,
     _teilmenge,
+    baue_tool_aufruf,
+    parse_stream_frame,
     anbieter_fehlercode,
 )
 
@@ -178,23 +180,19 @@ class OpenAiResponsesWsSession:
             await self.connect()
             deadline = deadline or (time.monotonic() + MAX_STREAM_SECONDS)
             frames = 0
+            valid_frames = 0
+            corrupt_frames = 0
             aufrufe: dict[str, dict[str, str]] = {}
             reihenfolge: list[str] = []
             fertige_aufrufe: set[str] = set()
             abgeschlossen = False
 
             def fertiger_aufruf(kennung: str) -> ProviderToolCall:
-                eintrag = aufrufe.get(kennung)
-                if not eintrag or not eintrag["call_id"] or not eintrag["name"]:
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
-                try:
-                    argumente = json.loads(eintrag["arguments"] or "{}")
-                except json.JSONDecodeError as exc:
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR") from exc
-                if not isinstance(argumente, dict):
-                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
-                return ProviderToolCall(
-                    id=eintrag["call_id"], name=eintrag["name"], arguments=argumente
+                eintrag = aufrufe.get(kennung) or {}
+                return baue_tool_aufruf(
+                    call_id=eintrag.get("call_id") or kennung,
+                    name=eintrag.get("name"),
+                    raw_arguments=eintrag.get("arguments"),
                 )
 
             # Der Körper steht flach neben ``type``: „This payload uses the same
@@ -234,13 +232,14 @@ class OpenAiResponsesWsSession:
                     if frames > MAX_STREAM_FRAMES:
                         raise AiProviderRequestError("AI_PROVIDER_RESPONSE_TOO_LARGE")
 
-                    try:
-                        rahmen = json.loads(raw_frame)
-                    except (TypeError, json.JSONDecodeError) as exc:
-                        raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR") from exc
-
-                    if not isinstance(rahmen, dict):
-                        raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
+                    rahmen, corrupt_frames = parse_stream_frame(
+                        raw_frame,
+                        corrupt_frames=corrupt_frames,
+                        source="OpenAI Responses WS",
+                    )
+                    if rahmen is None:
+                        continue
+                    valid_frames += 1
 
                     if (gemeldet := fehler_im_rahmen(rahmen)) is not None:
                         marke, text = gemeldet
@@ -279,7 +278,7 @@ class OpenAiResponsesWsSession:
                     elif typ == "response.output_item.added":
                         posten = rahmen.get("item")
                         if isinstance(posten, dict) and posten.get("type") == "function_call":
-                            kennung = posten.get("id")
+                            kennung = posten.get("id") or posten.get("call_id") or f"fc_{len(reihenfolge)}"
                             if isinstance(kennung, str):
                                 if kennung not in aufrufe:
                                     reihenfolge.append(kennung)
@@ -308,7 +307,7 @@ class OpenAiResponsesWsSession:
                     elif typ == "response.output_item.done":
                         posten = rahmen.get("item")
                         if isinstance(posten, dict) and posten.get("type") == "function_call":
-                            kennung = posten.get("id")
+                            kennung = posten.get("id") or posten.get("call_id") or f"fc_{len(reihenfolge)}"
                             if isinstance(kennung, str):
                                 if kennung not in reihenfolge:
                                     reihenfolge.append(kennung)
@@ -321,7 +320,8 @@ class OpenAiResponsesWsSession:
                                     call = fertiger_aufruf(kennung)
                                     fertige_aufrufe.add(kennung)
                                     usage.tool_calls.append(call)
-                                    yield StreamChunk("tool_ready", tool_call=call)
+                                    if call.parse_error is None:
+                                        yield StreamChunk("tool_ready", tool_call=call)
 
                     elif typ == "response.completed":
                         abgeschlossen = True
@@ -334,6 +334,8 @@ class OpenAiResponsesWsSession:
                             _ws_usage_uebernehmen(usage, antwort.get("usage"))
                         break
 
+                if valid_frames == 0 and corrupt_frames > 0:
+                    raise AiProviderRequestError("AI_PROVIDER_PROTOCOL_ERROR")
                 if not abgeschlossen:
                     raise AiProviderRequestError("AI_PROVIDER_STREAM_INCOMPLETE")
 
@@ -343,7 +345,8 @@ class OpenAiResponsesWsSession:
                     call = fertiger_aufruf(kennung)
                     fertige_aufrufe.add(kennung)
                     usage.tool_calls.append(call)
-                    yield StreamChunk("tool_ready", tool_call=call)
+                    if call.parse_error is None:
+                        yield StreamChunk("tool_ready", tool_call=call)
 
             except AiProviderRequestError:
                 raise
