@@ -76,6 +76,8 @@ const BEFEHLE: &[&str] = &[
     "schutz_abbrechen",
     "schutz_bestaetigen",
     "download_abbrechen",
+    "download_pausieren",
+    "download_fortsetzen",
     "download_zeigen",
     "download_ordner",
     "download_oeffnen",

@@ -150,6 +150,8 @@ pub enum Antwort {
 #[serde(rename_all = "snake_case")]
 pub enum DownloadStand {
     Start,
+    /// Vom Nutzer pausiert; kann fortgesetzt werden.
+    Pausiert,
     /// Geladen, der Virenschutz prüft.
     Pruefung,
 

@@ -73,6 +73,8 @@ permissions = [
   "allow-schutz-abbrechen",
   "allow-schutz-bestaetigen",
   "allow-download-abbrechen",
+  "allow-download-pausieren",
+  "allow-download-fortsetzen",
   "allow-download-zeigen",
   "allow-download-ordner",
   "allow-download-oeffnen",

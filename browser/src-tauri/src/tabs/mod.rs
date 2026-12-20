@@ -231,6 +231,34 @@ pub fn download_abbrechen(app: AppHandle, nr: u64) -> Result<bool, String> {
     }
 }
 
+/// Pausiert einen laufenden Download (`nr` aus `TabEreignis::Download`).
+#[tauri::command(async)]
+pub fn download_pausieren(app: AppHandle, nr: u64) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        plattform::download_pausieren(&app, nr)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, nr);
+        Ok(false)
+    }
+}
+
+/// Setzt einen pausierten Download fort (`nr` aus `TabEreignis::Download`).
+#[tauri::command(async)]
+pub fn download_fortsetzen(app: AppHandle, nr: u64) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        plattform::download_fortsetzen(&app, nr)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, nr);
+        Ok(false)
+    }
+}
+
 /// Legt einen Tab nach vorne. `None` heißt: kein Tab mit Webview vorne (etwa
 /// die Startseite eines neuen Tabs).
 #[tauri::command(async)]

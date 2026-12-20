@@ -603,6 +603,18 @@ pub fn download_abbrechen(app: &AppHandle, nr: u64) -> Result<bool, String> {
     auf_ui(app, move || Ok(herunterladen::abbrechen(&app2, nr)))
 }
 
+/// Pausiert einen laufenden Download (Manager oder WebView2).
+pub fn download_pausieren(app: &AppHandle, nr: u64) -> Result<bool, String> {
+    let app2 = app.clone();
+    auf_ui(app, move || Ok(herunterladen::pausieren(&app2, nr)))
+}
+
+/// Setzt einen pausierten Download fort (Manager oder WebView2).
+pub fn download_fortsetzen(app: &AppHandle, nr: u64) -> Result<bool, String> {
+    let app2 = app.clone();
+    auf_ui(app, move || Ok(herunterladen::fortsetzen(&app2, nr)))
+}
+
 /// Zeigt den vorderen Tab, versteckt alle anderen. Der vordere wacht auf,
 /// auch wenn ein Dialog ihn gerade verdeckt (`schlaf.rs`).
 pub fn sichtbarkeit(app: &AppHandle, tabs: &Tabs) {

@@ -115,6 +115,22 @@ export function DownloadsPanel() {
     }
   }
 
+  const pausieren = async (nr: number) => {
+    try {
+      await nativ.downloadPausieren(nr)
+    } catch (fehler) {
+      console.warn('[MSB] Download pausieren fehlgeschlagen:', fehler)
+    }
+  }
+
+  const fortsetzen = async (nr: number) => {
+    try {
+      await nativ.downloadFortsetzen(nr)
+    } catch (fehler) {
+      console.warn('[MSB] Download fortsetzen fehlgeschlagen:', fehler)
+    }
+  }
+
   const handleLeerenBestaetigt = async (auchDateien: boolean) => {
     if (auchDateien) {
       const pfade = fertigeDateien()
@@ -193,6 +209,8 @@ export function DownloadsPanel() {
                   onOeffnen={(datei) => void nativ.downloadOeffnen(datei)}
                   onZeigen={(datei) => void nativ.downloadZeigen(datei)}
                   onAbbrechen={(nr) => void abbrechen(nr)}
+                  onPausieren={(nr) => void pausieren(nr)}
+                  onFortsetzen={(nr) => void fortsetzen(nr)}
                   onLoeschen={(dl) => void dateiLoeschen(dl)}
                   onEntfernen={(dl) => eintragEntfernen(dl)}
                 />

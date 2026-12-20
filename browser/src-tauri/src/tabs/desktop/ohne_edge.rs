@@ -57,6 +57,14 @@ pub unsafe fn anbinden(app: &AppHandle, id: &str, core: &ICoreWebView2) -> windo
                     let _ = args2.HttpStatusCode(&mut http);
                 }
                 if !erfolg.as_bool() && http == 0 && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    // Wenn WebView2 eine Navigation in einen Download übergibt,
+                    // meldet sie teils `CONNECTION_ABORTED` statt `OPERATION_CANCELED`.
+                    // Das ist kein Seitenfehler („Verbindung fehlgeschlagen“).
+                    if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                        && super::herunterladen::ist_download_navigation(&id)
+                    {
+                        return Ok(());
+                    }
                     let url = text(|p| core.Source(p));
                     // Eben erst auf HTTPS hochgestuft: die Seite kann es nicht.
                     if let Some(unverschluesselt) = crate::tabs::https::rueckfall(&url) {
