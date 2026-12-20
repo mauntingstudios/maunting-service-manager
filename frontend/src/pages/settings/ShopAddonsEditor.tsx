@@ -230,8 +230,7 @@ function pruefeDraft(draft: AddonDraft): string | null {
   if (draft.category === 'role') {
     return draft.roleId ? null : 'role'
   }
-  if (draft.roleId) return null
-  if (draft.category === 'ai_quota' && (zahl(draft.extraAiTokens) ?? 0) <= 0) {
+  if (draft.category === 'ai_quota' && !draft.roleId && (zahl(draft.extraAiTokens) ?? 0) <= 0) {
     return 'quota'
   }
   if (draft.category === 'slots' && (zahl(draft.extraSlots) ?? 0) <= 0) {
@@ -243,7 +242,7 @@ function pruefeDraft(draft: AddonDraft): string | null {
   if (draft.category === 'disk' && (zahl(draft.extraStorageMb) ?? 0) <= 0) {
     return 'quota'
   }
-  if (draft.category === 'vault' && (zahl(draft.extraVaultMb) ?? 0) <= 0) {
+  if (draft.category === 'vault' && !draft.roleId && (zahl(draft.extraVaultMb) ?? 0) <= 0) {
     return 'quota'
   }
   if (

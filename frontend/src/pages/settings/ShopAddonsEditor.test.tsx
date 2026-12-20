@@ -295,6 +295,31 @@ describe('ShopAddonsEditor', () => {
     })
   })
 
+  it('lehnt Monitoring-Add-on ohne Server/Endpunkte ab, auch wenn eine Rolle gewaehlt ist', async () => {
+    render(<ShopAddonsEditor />)
+    fireEvent.click(
+      await screen.findByRole('button', { name: i18n.t('settings.shop.addons.neu') }),
+    )
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('settings.shop.addons.name')), {
+      target: { value: 'Monitoring mit Rolle' },
+    })
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: i18n.t('settings.shop.addons.kategorie') }),
+    )
+    fireEvent.click(
+      await screen.findByRole('option', {
+        name: i18n.t('settings.shop.addons.katMonitoring'),
+      }),
+    )
+    // Standardrolle ("Supporter Plus") bleibt gesetzt, beide Monitoring-Felder bleiben leer
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: i18n.t('settings.shop.addons.speichern') }),
+    )
+
+    expect(createAddonMock).not.toHaveBeenCalled()
+  })
+
   it('meldet bestehende Add-ons mit falschem Umfang, ohne sie zu loeschen', async () => {
     listAddonsMock.mockResolvedValue([
       {
