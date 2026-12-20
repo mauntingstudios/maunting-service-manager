@@ -473,12 +473,37 @@ export interface AiTaskWrite {
   enabled?: boolean
 }
 
-/** Die Betreiber-Deckel der Worker: wie viele je Benutzer, wie viele Runden je Lauf. */
+/** Zentrale Betreiber-Deckel fuer Worker, Agenten-Loops und Autonomie. */
 export interface AiWorkerPolicy {
   max_parallel_workers: number
   rounds_per_worker: number
+  read_rounds_per_run: number
+  write_rounds_per_run: number
+  max_same_tool_calls: number
+  max_polling_calls: number
+  autonomy_default_max_actions_per_hour: number
   min_workers: number
   max_workers: number
   min_rounds: number
   max_rounds: number
+  min_read_rounds: number
+  max_read_rounds: number
+  min_write_rounds: number
+  max_write_rounds: number
+  min_same_tool_calls: number
+  max_same_tool_calls_limit: number
+  min_polling_calls: number
+  max_polling_calls_limit: number
+  min_autonomy_actions: number
+  max_autonomy_actions: number
+}
+
+export interface AiWorkerPolicyUpdate {
+  max_parallel_workers: number
+  rounds_per_worker: number
+  read_rounds_per_run?: number
+  write_rounds_per_run?: number
+  max_same_tool_calls?: number
+  max_polling_calls?: number
+  autonomy_default_max_actions_per_hour?: number
 }

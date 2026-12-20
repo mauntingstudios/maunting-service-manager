@@ -246,28 +246,39 @@ class AiMemorySearchStatus(BaseModel):
 
 
 class AiWorkerPolicyUpdate(BaseModel):
-    """Die Betreiber-Deckel der Worker (docs/agentic-framework.md, Abschnitt 5).
+    """Die zentralen Betreiber-Deckel fuer Worker, Agenten-Loops und Autonomie."""
 
-    Die Grenzen stehen verbindlich in `services/ai_worker_limits.py`; hier
-    wiederholt, damit ein Tippfehler eine 422 mit Feldbezug ergibt statt einer
-    Fehlermeldung ohne Ort.
-    """
-
-    max_parallel_workers: int = Field(ge=1, le=15)
-    rounds_per_worker: int = Field(ge=4, le=48)
+    max_parallel_workers: int = Field(ge=1, le=100)
+    rounds_per_worker: int = Field(ge=4, le=200)
+    read_rounds_per_run: int | None = Field(default=None, ge=4, le=500)
+    write_rounds_per_run: int | None = Field(default=None, ge=1, le=250)
+    max_same_tool_calls: int | None = Field(default=None, ge=2, le=100)
+    max_polling_calls: int | None = Field(default=None, ge=2, le=200)
+    autonomy_default_max_actions_per_hour: int | None = Field(default=None, ge=0, le=1_000)
 
 
 class AiWorkerPolicyStatus(BaseModel):
     max_parallel_workers: int
     rounds_per_worker: int
-    #: Die zulaessigen Grenzen, damit die Oberflaeche sie nicht selbst kennen
-    #: muss. Das Rundenmaximum ist die harte Code-Kappe je Lauf
-    #: (`MAX_TOOL_ROUNDS`) — ein Betreiber kann Worker knapper halten als den
-    #: Chat, nie grosszuegiger.
+    read_rounds_per_run: int
+    write_rounds_per_run: int
+    max_same_tool_calls: int
+    max_polling_calls: int
+    autonomy_default_max_actions_per_hour: int
     min_workers: int
     max_workers: int
     min_rounds: int
     max_rounds: int
+    min_read_rounds: int
+    max_read_rounds: int
+    min_write_rounds: int
+    max_write_rounds: int
+    min_same_tool_calls: int
+    max_same_tool_calls_limit: int
+    min_polling_calls: int
+    max_polling_calls_limit: int
+    min_autonomy_actions: int
+    max_autonomy_actions: int
 
 
 class AiCostPolicyUpdate(BaseModel):

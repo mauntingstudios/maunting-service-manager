@@ -740,10 +740,25 @@ def _worker_policy_status() -> AiWorkerPolicyStatus:
     return AiWorkerPolicyStatus(
         max_parallel_workers=ai_worker_limits.max_worker_je_benutzer(),
         rounds_per_worker=ai_worker_limits.rundenbudget_je_worker(),
+        read_rounds_per_run=ai_worker_limits.leserunden_je_lauf(),
+        write_rounds_per_run=ai_worker_limits.schreibrunden_je_lauf(),
+        max_same_tool_calls=ai_worker_limits.max_gleiche_aufrufe(),
+        max_polling_calls=ai_worker_limits.max_polling_aufrufe(),
+        autonomy_default_max_actions_per_hour=ai_worker_limits.autonomie_aktionen_pro_stunde(),
         min_workers=ai_worker_limits.MIN_WORKER,
         max_workers=ai_worker_limits.MAX_WORKER,
         min_rounds=ai_worker_limits.MIN_RUNDEN,
         max_rounds=ai_worker_limits.MAX_RUNDEN,
+        min_read_rounds=ai_worker_limits.MIN_LESERUNDEN,
+        max_read_rounds=ai_worker_limits.MAX_LESERUNDEN,
+        min_write_rounds=ai_worker_limits.MIN_SCHREIBRUNDEN,
+        max_write_rounds=ai_worker_limits.MAX_SCHREIBRUNDEN,
+        min_same_tool_calls=ai_worker_limits.MIN_GLEICHE_AUFRUFE,
+        max_same_tool_calls_limit=ai_worker_limits.MAX_GLEICHE_AUFRUFE,
+        min_polling_calls=ai_worker_limits.MIN_POLLING_AUFRUFE,
+        max_polling_calls_limit=ai_worker_limits.MAX_POLLING_AUFRUFE,
+        min_autonomy_actions=ai_worker_limits.MIN_AUTONOMIE_AKTIONEN,
+        max_autonomy_actions=ai_worker_limits.MAX_AUTONOMIE_AKTIONEN,
     )
 
 
@@ -761,20 +776,26 @@ def set_worker_policy(
     actor: User = Depends(require_global("panel.settings.write")),
     _: None = Depends(verify_csrf),
 ) -> AiWorkerPolicyStatus:
-    """Die Betreiber-Deckel der Worker: wie viele je Benutzer, wie viele Runden je Lauf.
-
-    Panelweit und nicht je Rolle — die Deckel muessen ohne jede Konfiguration
-    gelten (Vorgabe im Service), und der Kunde stellt Worker ohnehin nicht ein
-    (docs/agentic-framework.md, Abschnitt 5). Warum nicht `role_ai_limits`,
-    steht in `services/ai_worker_limits.py`.
-    """
+    """Die zentralen Betreiber-Deckel fuer Worker, Agenten-Loops und Autonomie."""
     from services import ai_worker_limits
 
     try:
         ai_worker_limits.set_max_worker_je_benutzer(payload.max_parallel_workers)
         ai_worker_limits.set_rundenbudget_je_worker(payload.rounds_per_worker)
+        if payload.read_rounds_per_run is not None:
+            ai_worker_limits.set_leserunden_je_lauf(payload.read_rounds_per_run)
+        if payload.write_rounds_per_run is not None:
+            ai_worker_limits.set_schreibrunden_je_lauf(payload.write_rounds_per_run)
+        if payload.max_same_tool_calls is not None:
+            ai_worker_limits.set_max_gleiche_aufrufe(payload.max_same_tool_calls)
+        if payload.max_polling_calls is not None:
+            ai_worker_limits.set_max_polling_aufrufe(payload.max_polling_calls)
+        if payload.autonomy_default_max_actions_per_hour is not None:
+            ai_worker_limits.set_autonomie_aktionen_pro_stunde(
+                payload.autonomy_default_max_actions_per_hour
+            )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Ungültiger Worker-Deckel") from exc
+        raise HTTPException(status_code=422, detail="Ungültiger Agenten-Deckel") from exc
 
     audit_service.record_privileged_action(
         db,
@@ -782,10 +803,7 @@ def set_worker_policy(
         action="ai.worker.limits.updated",
         target_type="panel_setting",
         target_id=None,
-        details={
-            "max_parallel_workers": payload.max_parallel_workers,
-            "rounds_per_worker": payload.rounds_per_worker,
-        },
+        details=payload.model_dump(exclude_none=True),
     )
     db.commit()
     return _worker_policy_status()

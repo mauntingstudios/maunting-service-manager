@@ -729,16 +729,26 @@
     "globallyAllModelsAllowed": "Global sind alle Katalog-Modelle freigegeben.",
     "noModelsSelected": "Keine Modelle ausgewählt — dieser Provider bleibt gesperrt.",
     "worker": {
-      "title": "Worker-Deckel",
-      "description": "Gleichzeitige Hintergrundaufgaben pro Benutzer. Beide Limits gelten panelweit; die genutzten Modelle werden am jeweiligen Anbieter konfiguriert.",
+      "title": "KI-Agenten- & Sicherheitsgrenzen",
+      "description": "Zentrale panelweite Grenzen für Worker, Werkzeugrunden, Schleifenschutz und autonomen Modus. Die genutzten Modelle werden am jeweiligen Anbieter gewählt.",
       "maxParallel": "Worker je Benutzer",
-      "maxParallelHint": "Gleichzeitig laufende oder wartende Aufträge, maximal 15. Ein geparkter Langläufer belegt seinen Platz, bis er fertig ist.",
+      "maxParallelHint": "Gleichzeitig laufende oder wartende Aufträge. Ein geparkter Langläufer belegt seinen Platz, bis er fertig ist.",
       "roundsPerWorker": "Runden je Worker",
-      "roundsHint": "Anbieter-Anfragen, die ein einzelner Auftrag höchstens verbraucht, bevor er ehrlich aufgibt.",
-      "saved": "Worker-Deckel gespeichert.",
+      "roundsHint": "Maximale Anbieter-Anfragen für einen einzelnen Worker-Auftrag.",
+      "readRounds": "Leserunden je Lauf",
+      "readRoundsHint": "Maximale Anzahl Lese-/Werkzeugrunden in einem Chat- oder Agentenlauf.",
+      "writeRounds": "Schreibrunden je Lauf",
+      "writeRoundsHint": "Maximale Anzahl schreibender Runden innerhalb eines Laufs.",
+      "sameToolCalls": "Gleicher Aufruf (Schleifenschutz)",
+      "sameToolCallsHint": "Wie oft dasselbe Werkzeug mit identischen Argumenten wiederholt werden darf.",
+      "pollingCalls": "Polling-Aufrufe (Warten)",
+      "pollingCallsHint": "Wie oft Status-, Log-, Datei- und Erreichbarkeitsprüfungen beim Warten wiederholt werden dürfen.",
+      "autonomyActions": "Autonomer Modus: Aktionen pro Stunde",
+      "autonomyActionsHint": "Standardwert für neue Autonomie-Freigaben (0 bis 1.000 Aktionen pro Stunde).",
+      "saved": "Agenten- und Sicherheitsgrenzen gespeichert.",
       "errors": {
-        "load": "Worker-Deckel konnten nicht geladen werden.",
-        "save": "Worker-Deckel konnten nicht gespeichert werden."
+        "load": "Agenten- und Sicherheitsgrenzen konnten nicht geladen werden.",
+        "save": "Agenten- und Sicherheitsgrenzen konnten nicht gespeichert werden."
       }
     },
     "guardian": {

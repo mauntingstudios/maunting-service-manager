@@ -729,16 +729,26 @@
     "globallyAllModelsAllowed": "Globally, all catalog models are enabled.",
     "noModelsSelected": "No models selected — this provider stays blocked.",
     "worker": {
-      "title": "Worker limits",
-      "description": "How much background work a single user may run concurrently. Both limits apply panel-wide; model selection is configured on each provider.",
+      "title": "AI agent & safety limits",
+      "description": "Central panel-wide limits for workers, tool rounds, loop protection and autonomous mode. Model selection is configured on each provider.",
       "maxParallel": "Workers per user",
-      "maxParallelHint": "Tasks running or waiting at the same time, up to 15. A parked long-runner keeps its slot until it finishes.",
+      "maxParallelHint": "Tasks running or waiting at the same time. A parked long-runner keeps its slot until it finishes.",
       "roundsPerWorker": "Rounds per worker",
-      "roundsHint": "The maximum number of provider requests a single task may spend before it honestly gives up.",
-      "saved": "Worker limits saved.",
+      "roundsHint": "Maximum provider requests a single worker task may use.",
+      "readRounds": "Read rounds per run",
+      "readRoundsHint": "Maximum read/tool rounds in a single chat or agent run.",
+      "writeRounds": "Write rounds per run",
+      "writeRoundsHint": "Maximum write rounds within a single run.",
+      "sameToolCalls": "Identical call limit (loop guard)",
+      "sameToolCallsHint": "How often the same tool with identical arguments may be repeated.",
+      "pollingCalls": "Polling calls (waiting)",
+      "pollingCallsHint": "How often status, log, file and reachability checks may repeat while waiting.",
+      "autonomyActions": "Autonomous mode: actions per hour",
+      "autonomyActionsHint": "Default cap for new autonomy grants (0 to 1,000 actions per hour).",
+      "saved": "Agent and safety limits saved.",
       "errors": {
-        "load": "Worker limits could not be loaded.",
-        "save": "Worker limits could not be saved."
+        "load": "Agent and safety limits could not be loaded.",
+        "save": "Agent and safety limits could not be saved."
       }
     },
     "guardian": {

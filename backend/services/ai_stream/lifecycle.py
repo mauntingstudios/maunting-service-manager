@@ -1642,11 +1642,20 @@ def _runde_filtern(
     # dieselbe Abfrage in der vierten Runde hintereinander ist ein
     # haengendes Modell. Gezaehlt wird deshalb je Runde einmal je
     # Signatur, und geprueft wird gegen die Runden davor.
+    try:
+        from services import ai_worker_limits
+
+        same_limit = ai_worker_limits.max_gleiche_aufrufe()
+        polling_limit = ai_worker_limits.max_polling_aufrufe()
+    except Exception:
+        same_limit = MAX_GLEICHE_AUFRUFE
+        polling_limit = MAX_GLEICHE_POLLING_AUFRUFE
+
     wiederholt: list = []
     frisch: list = []
     for call in current_usage.tool_calls:
         gezaehlt = signaturen.get(_werkzeug_signatur(call.name, call.arguments), 0)
-        limit = MAX_GLEICHE_POLLING_AUFRUFE if call.name in POLLING_WERKZEUGE else MAX_GLEICHE_AUFRUFE
+        limit = polling_limit if call.name in POLLING_WERKZEUGE else same_limit
         if gezaehlt >= limit:
             wiederholt.append((call, (
                 "Dieser Aufruf lief mit genau diesen Argumenten bereits in "

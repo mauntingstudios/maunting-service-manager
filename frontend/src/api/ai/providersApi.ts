@@ -193,13 +193,28 @@ export const providersApi = {
       method: 'PUT', body: JSON.stringify({ fallback }),
     }),
   getWorkerPolicy: () => api<AiWorkerPolicy>('/ai/settings/worker'),
-  setWorkerPolicy: (maxParallelWorkers: number, roundsPerWorker: number) =>
+  setWorkerPolicy: (
+    payloadOrWorkers: number | {
+      max_parallel_workers: number
+      rounds_per_worker: number
+      read_rounds_per_run?: number
+      write_rounds_per_run?: number
+      max_same_tool_calls?: number
+      max_polling_calls?: number
+      autonomy_default_max_actions_per_hour?: number
+    },
+    roundsPerWorker?: number,
+  ) =>
     api<AiWorkerPolicy>('/ai/settings/worker', {
       method: 'PUT',
-      body: JSON.stringify({
-        max_parallel_workers: maxParallelWorkers,
-        rounds_per_worker: roundsPerWorker,
-      }),
+      body: JSON.stringify(
+        typeof payloadOrWorkers === 'number'
+          ? {
+              max_parallel_workers: payloadOrWorkers,
+              rounds_per_worker: roundsPerWorker ?? 60,
+            }
+          : payloadOrWorkers,
+      ),
     }),
   getRouterConfig: () => api<AiRouterConfig>('/ai/settings/router'),
   updateRouterConfig: (payload: AiRouterConfigUpdate) =>

@@ -1014,9 +1014,16 @@ async def _schreibrunde_ausfuehren(
     nichts_entstanden = not any(
         proposal.get("id") for proposal in proposals
     )
+    try:
+        from services import ai_worker_limits
+
+        write_limit = ai_worker_limits.schreibrunden_je_lauf()
+    except Exception:
+        write_limit = MAX_WRITE_ROUNDS
+
     if not (
         (ausgefuehrt or nichts_entstanden)
-        and zustand["write_rounds"] < MAX_WRITE_ROUNDS
+        and zustand["write_rounds"] < write_limit
     ):
         # Nur wenn die Runde *ausgefuehrt* wurde und trotzdem Schluss
         # ist, lag es am Budget. Endet sie, weil ein Vorschlag offen

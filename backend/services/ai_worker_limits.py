@@ -35,23 +35,39 @@ logger = logging.getLogger(__name__)
 #: auch geparkte (`waiting_*`): ein geparkter Langlaeufer ist ein offener
 #: Auftrag, kein freier Platz.
 MAX_WORKER_KEY = "ai_worker_max_parallel"
-STANDARD_WORKER = 15
+STANDARD_WORKER = 25
 MIN_WORKER = 1
-#: Obergrenze der Einstellung, nicht des Bedarfs: mehr als 15 gleichzeitige
-#: Auftraege **eines** Benutzers sind kein Arbeitsstil mehr, sondern eine
-#: Schleife — und jeder davon zahlt auf die Tokenlimits desselben Benutzers
-#: ein.
-MAX_WORKER = 15
+MAX_WORKER = 100
 
-#: Wieviele Werkzeugrunden ein einzelner Worker-Lauf hoechstens bekommt.
-#: Unterschreitet die harte Code-Kappe `ai_stream_service.MAX_TOOL_ROUNDS`
-#: oder trifft sie — nie mehr. Die Gleichheit der Obergrenzen haelt ein Test,
-#: kein Import: `ai_stream_service` wird diesen Modul kuenftig lesen, und ein
-#: Import in die Gegenrichtung waere ein Zyklus.
 RUNDEN_KEY = "ai_worker_rundenbudget"
-STANDARD_RUNDEN = 15
+STANDARD_RUNDEN = 60
 MIN_RUNDEN = 4
-MAX_RUNDEN = 48
+MAX_RUNDEN = 200
+
+LESERUNDEN_KEY = "ai_max_read_rounds"
+STANDARD_LESERUNDEN = 100
+MIN_LESERUNDEN = 4
+MAX_LESERUNDEN = 500
+
+SCHREIBRUNDEN_KEY = "ai_max_write_rounds"
+STANDARD_SCHREIBRUNDEN = 50
+MIN_SCHREIBRUNDEN = 1
+MAX_SCHREIBRUNDEN = 250
+
+GLEICHE_AUFRUFE_KEY = "ai_max_same_tool_calls"
+STANDARD_GLEICHE_AUFRUFE = 8
+MIN_GLEICHE_AUFRUFE = 2
+MAX_GLEICHE_AUFRUFE = 100
+
+POLLING_AUFRUFE_KEY = "ai_max_polling_calls"
+STANDARD_POLLING_AUFRUFE = 20
+MIN_POLLING_AUFRUFE = 2
+MAX_POLLING_AUFRUFE = 200
+
+AUTONOMIE_AKTIONEN_KEY = "ai_autonomy_default_max_actions_per_hour"
+STANDARD_AUTONOMIE_AKTIONEN = 250
+MIN_AUTONOMIE_AKTIONEN = 0
+MAX_AUTONOMIE_AKTIONEN = 1_000
 
 
 def _lesen(key: str, standard: int, minimum: int, maximum: int) -> int:
@@ -95,3 +111,53 @@ def rundenbudget_je_worker() -> int:
 
 def set_rundenbudget_je_worker(wert: int) -> int:
     return _setzen(RUNDEN_KEY, wert, MIN_RUNDEN, MAX_RUNDEN)
+
+
+def leserunden_je_lauf() -> int:
+    return _lesen(LESERUNDEN_KEY, STANDARD_LESERUNDEN, MIN_LESERUNDEN, MAX_LESERUNDEN)
+
+
+def set_leserunden_je_lauf(wert: int) -> int:
+    return _setzen(LESERUNDEN_KEY, wert, MIN_LESERUNDEN, MAX_LESERUNDEN)
+
+
+def schreibrunden_je_lauf() -> int:
+    return _lesen(SCHREIBRUNDEN_KEY, STANDARD_SCHREIBRUNDEN, MIN_SCHREIBRUNDEN, MAX_SCHREIBRUNDEN)
+
+
+def set_schreibrunden_je_lauf(wert: int) -> int:
+    return _setzen(SCHREIBRUNDEN_KEY, wert, MIN_SCHREIBRUNDEN, MAX_SCHREIBRUNDEN)
+
+
+def max_gleiche_aufrufe() -> int:
+    return _lesen(GLEICHE_AUFRUFE_KEY, STANDARD_GLEICHE_AUFRUFE, MIN_GLEICHE_AUFRUFE, MAX_GLEICHE_AUFRUFE)
+
+
+def set_max_gleiche_aufrufe(wert: int) -> int:
+    return _setzen(GLEICHE_AUFRUFE_KEY, wert, MIN_GLEICHE_AUFRUFE, MAX_GLEICHE_AUFRUFE)
+
+
+def max_polling_aufrufe() -> int:
+    return _lesen(POLLING_AUFRUFE_KEY, STANDARD_POLLING_AUFRUFE, MIN_POLLING_AUFRUFE, MAX_POLLING_AUFRUFE)
+
+
+def set_max_polling_aufrufe(wert: int) -> int:
+    return _setzen(POLLING_AUFRUFE_KEY, wert, MIN_POLLING_AUFRUFE, MAX_POLLING_AUFRUFE)
+
+
+def autonomie_aktionen_pro_stunde() -> int:
+    return _lesen(
+        AUTONOMIE_AKTIONEN_KEY,
+        STANDARD_AUTONOMIE_AKTIONEN,
+        MIN_AUTONOMIE_AKTIONEN,
+        MAX_AUTONOMIE_AKTIONEN,
+    )
+
+
+def set_autonomie_aktionen_pro_stunde(wert: int) -> int:
+    return _setzen(
+        AUTONOMIE_AKTIONEN_KEY,
+        wert,
+        MIN_AUTONOMIE_AKTIONEN,
+        MAX_AUTONOMIE_AKTIONEN,
+    )

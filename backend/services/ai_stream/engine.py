@@ -217,14 +217,15 @@ def _docs_provider_nachricht(zustand: dict, run_id: str) -> dict | None:
 
 def _rundendeckel_fuer_rolle(rolle: str, run_id: str) -> int:
     """Liest das Rundenbudget fuer ein Segment einmal vor der Schleife."""
-    if rolle != "worker":
-        return MAX_TOOL_ROUNDS
     from services import ai_worker_limits
 
     try:
-        return min(ai_worker_limits.rundenbudget_je_worker(), MAX_TOOL_ROUNDS)
+        leserunden = ai_worker_limits.leserunden_je_lauf()
+        if rolle != "worker":
+            return leserunden
+        return ai_worker_limits.rundenbudget_je_worker()
     except Exception:
-        logger.warning("Worker-Rundenbudget nicht lesbar run_id=%s", run_id)
+        logger.warning("Rundenbudget nicht lesbar run_id=%s", run_id)
         return MAX_TOOL_ROUNDS
 
 
