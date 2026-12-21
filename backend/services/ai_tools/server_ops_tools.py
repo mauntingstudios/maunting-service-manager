@@ -17,7 +17,11 @@ from services.ai_tools.base import MAX_LOG_CHARS, _server_function
 
 _STATUS = _server_function(
     "read_server_status",
-    "Liest den minimierten Status eines Servers.",
+    "Liest den Live-Status eines Servers inkl. `status`, `status_message` "
+    "(z. B. Installations-/Download-Fortschritt oder Fehlertext), "
+    "`is_installing` und `is_transitioning`. Bei `is_transitioning: true` "
+    "aktiv mit `read_server_status` und `read_server_logs` (Serverkonsole) "
+    "warten statt erneut `start` aufzurufen.",
 )
 _CAPACITY = _server_function(
     "read_server_capacity",
@@ -38,14 +42,36 @@ DEFINITIONEN = [_STATUS, _CAPACITY, _LOGS]
 def lies_status(db: Session, *, user: User, server: Server, arguments: dict) -> dict:
     if arguments:
         raise AiActionValidationError("Status-Tool akzeptiert keine Argumente")
-    return {
+    status = str(server.status or "").strip()
+    status_lower = status.lower()
+    raw_msg = str(server.status_message or "").strip()
+    status_message = redact_sensitive_text(raw_msg)[:400] if raw_msg else None
+    is_installing = status_lower in ("installing", "updating")
+    is_transitioning = status_lower in ("installing", "updating", "starting", "stopping")
+    result: dict = {
         "server_id": server.id,
         "game": server.game_type,
-        "status": server.status,
+        "status": status,
+        "status_message": status_message,
+        "is_installing": is_installing,
+        "is_transitioning": is_transitioning,
         "cpu_limit_percent": server.cpu_limit_percent,
         "ram_limit_mb": server.ram_limit_mb,
         "disk_limit_gb": server.disk_limit_gb,
     }
+    if is_installing:
+        result["hint"] = (
+            "Der Server installiert oder aktualisiert gerade. Nicht erneut "
+            "`start` aufrufen — warte aktiv mit `read_server_status` und "
+            "`read_server_logs` (Serverkonsole), bis die Installation abgeschlossen ist."
+        )
+    elif is_transitioning:
+        result["hint"] = (
+            "Der Server befindet sich im Uebergang (`" + status + "`). "
+            "Pruefe aktiv mit `read_server_status` und `read_server_logs`, "
+            "bis er `running` oder `stopped` erreicht."
+        )
+    return result
 
 
 def lies_kapazitaet(db: Session, *, user: User, server: Server, arguments: dict) -> dict:

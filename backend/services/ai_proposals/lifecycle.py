@@ -361,6 +361,14 @@ def server_vorschlag(
         # Geprueft ist schon oben, vor der Rechtepruefung — hier bleibt der
         # reine Bau.
         op = rest["operation"]
+        if op in ("start", "restart") and str(server.status or "").lower() in ("installing", "updating"):
+            msg = redact_sensitive_text(str(server.status_message or "").strip())[:200]
+            detail = f" ({msg})" if msg else ""
+            raise AiActionValidationError(
+                f"Der Server befindet sich noch im Status '{server.status}'{detail}. "
+                "Warte aktiv mit `read_server_status` und `read_server_logs` (Serverkonsole), "
+                "bis die Installation abgeschlossen ist, statt erneut zu starten."
+            )
         payload = {"operation": op}
         preview = {
             "operation": op,

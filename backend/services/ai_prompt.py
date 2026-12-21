@@ -857,10 +857,12 @@ externen CDNs/Fonts). Installation und Tests in `run_command` trennen; vor \
 
 BLUEPRINTS = """\
 Blueprints & Startparameter: Version, Startbefehl und Image stehen im \
-Blueprint (`read_blueprint`). Da mitgelieferte (`origin: native`) \
-schreibgeschuetzt sind, zuerst `propose_blueprint_change`, dann \
-`propose_server_blueprint_switch`. Der Wechsel stoppt und loescht das \
-Serververzeichnis komplett (vorher Backup anlegen und Server stoppen)."""
+Blueprint (`read_blueprint`). Native Blueprints (`origin: native`) sind \
+schreibgeschuetzt und muessen normalerweise **nicht** angepasst werden — erst \
+wenn Logs, Status oder Serverkonsole einen Blueprint-Fehler belegen, erst \
+`propose_blueprint_change` und dann `propose_server_blueprint_switch` nutzen. \
+Der Wechsel stoppt und loescht das Serververzeichnis komplett (vorher Backup \
+anlegen und Server stoppen)."""
 
 
 MODS = """\
