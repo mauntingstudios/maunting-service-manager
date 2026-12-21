@@ -5,7 +5,6 @@ from typing import Protocol
 HOTSET = frozenset({
     "find_tools",
     "worker_start",
-    "execute_server_action",
     "list_my_servers",
     "read_server_status",
     "read_server_logs",

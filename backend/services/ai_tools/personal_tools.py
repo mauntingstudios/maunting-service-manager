@@ -549,9 +549,11 @@ def _notes_tool_definitions() -> list[dict]:
         ),
         _function(
             "execute_server_action",
-            "Führt eine Server-, Mod-, Backup-, Konfigurations- oder Verwaltungsaktion aus, "
-            "für die gerade kein eigenes Werkzeug angeboten ist (etwa Ports abfragen, Mods "
-            "installieren, Backup anlegen, Aufgaben planen).",
+            "Letzter Ausweg: ruft eine Server-, Mod-, Backup-, Konfigurations- oder "
+            "Verwaltungsaktion auf. Wenn ein Fachwerkzeug fehlt (z. B. "
+            "`propose_server_create`, `propose_server_lifecycle`, `propose_config_patch`, "
+            "`read_blueprint`), rufe ZUERST `find_tools` auf, statt dieses Tool als "
+            "Ersatz zu nutzen.",
             {
                 "action": {
                     "type": "string",
