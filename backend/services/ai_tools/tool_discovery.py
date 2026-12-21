@@ -179,3 +179,5 @@ werkzeug(
     hinweis="Sucht im erlaubten Katalog nach weiteren Werkzeugen fuer den aktuellen Arbeitsschritt.",
     global_handler=_find_tools_handler,
 )
+
+DEFINITIONEN = [FIND_TOOLS_DEF]

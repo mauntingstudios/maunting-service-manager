@@ -35,6 +35,7 @@ from services.ai_tool_registry import (
 )
 from services.ai_tools.personal_tools import DEFINITIONEN as _PERSONAL_DEFINITIONEN
 from services.ai_tools.database_tools import DEFINITIONEN as _DATABASE_DEFINITIONEN
+from services.ai_tools.tool_discovery import DEFINITIONEN as _TOOL_DISCOVERY_DEFINITIONEN
 from services.ai_tools.server_network_tools import DEFINITIONEN as _NETWORK_DEFINITIONEN
 from services.ai_tools.server_history_tools import (
     BACKUP_DEFINITIONEN as _BACKUP_DEFINITIONEN,
@@ -338,6 +339,7 @@ def provider_tool_definitions() -> list[dict]:
             return list(cached)
 
     built = [
+        *_TOOL_DISCOVERY_DEFINITIONEN,
         *_global_tool_definitions(),
         *_OPS_DEFINITIONEN,
         *_FILE_DEFINITIONEN,
