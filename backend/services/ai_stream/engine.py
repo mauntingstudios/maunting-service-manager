@@ -1345,7 +1345,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
             )
             # Aktive Tool-Suche im Loop (`find_tools`): neu gefundene erlaubte
             # Werkzeuge nur hinten anhaengen, damit das Cache-Praefix stabil bleibt.
-            if any(getattr(c, "name", None) == "find_tools" for c in deferred_calls):
+            if any(getattr(c, "name", None) == "find_tools" for c in rundenaufrufe):
                 gefundene_namen: list[str] = []
                 for msg in provider_messages[vorher_msg_len:]:
                     if not isinstance(msg, dict) or msg.get("role") != "tool":

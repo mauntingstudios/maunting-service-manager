@@ -62,8 +62,9 @@ def lies_status(db: Session, *, user: User, server: Server, arguments: dict) -> 
     if is_installing:
         result["hint"] = (
             "Der Server installiert oder aktualisiert gerade. Nicht erneut "
-            "`start` aufrufen — warte aktiv mit `read_server_status` und "
-            "`read_server_logs` (Serverkonsole), bis die Installation abgeschlossen ist."
+            "`start` aufrufen — pruefe mit `read_server_status` und "
+            "`read_server_logs` (Serverkonsole). Im Worker nutze bei laengeren "
+            "Downloads `wait_until` (z. B. 2 Minuten), statt sofort erneut zu pollen."
         )
     elif is_transitioning:
         result["hint"] = (
