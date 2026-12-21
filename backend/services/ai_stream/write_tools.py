@@ -561,17 +561,24 @@ def _write_followup_messages(
     """
     outcome_by_call: dict[str, list[dict]] = {}
     for proposal in proposals:
-        outcome_by_call.setdefault(proposal.get("call_id") or "", []).append({
-            "status": proposal.get("status"),
+        p_status = proposal.get("status")
+        is_executed = p_status == "succeeded" and not proposal.get("error_code")
+        outcome: dict = {
+            "status": p_status,
+            "executed": is_executed,
             "autonomous": proposal.get("autonomous"),
             "server_id": proposal.get("server_id"),
             **({"error_code": proposal["error_code"]} if proposal.get("error_code") else {}),
-            # Ein Code allein sagt "ging nicht". Bei einem Formfehler steht das
-            # Brauchbare im Text — welches Feld, welche Form, und oft der
-            # naechste Schritt. Ohne ihn haette das Modell nichts, woraus es
-            # einen besseren zweiten Versuch bauen koennte.
             **({"error": proposal["error"]} if proposal.get("error") else {}),
-        })
+        }
+        if is_executed:
+            outcome["hint"] = (
+                "Bereits vollstaendig ausgefuehrt — warte NICHT auf eine "
+                "Bestaetigungskarte, sondern fahre mit dem naechsten Schritt fort."
+            )
+        elif p_status == "proposed":
+            outcome["hint"] = "Wartet auf Bestaetigung durch den Benutzer im Panel."
+        outcome_by_call.setdefault(proposal.get("call_id") or "", []).append(outcome)
 
     assistant_call = _aufrufnachricht(tool_calls, rundentext)
     messages: list[dict] = [assistant_call]
