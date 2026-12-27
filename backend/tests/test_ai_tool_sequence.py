@@ -580,7 +580,7 @@ async def test_endless_read_rounds_are_cut_off(
     monkeypatch.setattr("services.ai_stream.engine.MAX_TOOL_ROUNDS", 12, raising=False)
     monkeypatch.setattr("services.ai_worker_limits.leserunden_je_lauf", lambda: 12)
     monkeypatch.setattr("services.ai_worker_limits.rundenbudget_je_worker", lambda: 12)
-    monkeypatch.setattr("services.ai_worker_limits.max_polling_aufrufe", lambda: 0)
+    monkeypatch.setattr("services.ai_worker_limits.max_polling_aufrufe", lambda: 1)
     # Jede Runde fragt etwas **anderes** — sonst greift die Schleifenerkennung
     # und der Test pruefte sie statt der Rundengrenze. Die beiden Grenzen sind
     # verschiedene Dinge und werden getrennt geprueft
@@ -606,7 +606,7 @@ async def test_endless_read_rounds_are_cut_off(
     # bevor sie läuft. Ohne den Umbruch zählte diese Ansage als Ausführung
     # mit — und der Test behauptete eine Arbeit, die er nicht gesehen hat.
     executed = [event for event in events if event.startswith("event: tool\n")]
-    assert len(executed) == 12
+    assert len(executed) == 13
 
 
 @pytest.mark.asyncio
