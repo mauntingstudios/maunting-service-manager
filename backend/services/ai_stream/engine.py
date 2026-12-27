@@ -1345,14 +1345,20 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
             )
             # Aktive Tool-Suche im Loop (`find_tools`): neu gefundene erlaubte
             # Werkzeuge nur hinten anhaengen, damit das Cache-Praefix stabil bleibt.
-            if any(getattr(c, "name", None) == "find_tools" for c in rundenaufrufe):
+            find_tools_call_ids = {
+                str(getattr(c, "id", ""))
+                for c in rundenaufrufe
+                if getattr(c, "name", None) == "find_tools" and getattr(c, "id", None)
+            }
+            if find_tools_call_ids:
                 from services.ai_tools.tool_discovery import (
                     append_discovered_tools,
                     extract_discovered_tool_names,
                 )
 
                 gefundene_namen = extract_discovered_tool_names(
-                    provider_messages[vorher_msg_len:]
+                    provider_messages[vorher_msg_len:],
+                    allowed_call_ids=find_tools_call_ids,
                 )
                 if gefundene_namen:
                     from services.ai_action_service import provider_tool_definitions

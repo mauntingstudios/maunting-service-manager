@@ -48,17 +48,22 @@ FIND_TOOLS_DEF = _function(
 )
 
 
-def extract_discovered_tool_names(messages: list[dict[str, Any]]) -> list[str]:
-    """Extrahiert `tool_names` aus `find_tools`-Antworten (auch mit `untrusted`-Umschlag).
+def extract_discovered_tool_names(
+    messages: list[dict[str, Any]],
+    *,
+    allowed_call_ids: set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """Extrahiert `tool_names` ausschliesslich aus echten `find_tools`-Antworten.
 
     `_ergebnis_schwaerzen` verpackt jedes Werkzeugergebnis als
-    ``{"untrusted": true, "tool": name, "data": {...}}``. Nur Ergebnisse von
-    ``find_tools`` duerfen neue Werkzeuge vorschlagen — andere Tools koennen
-    keine Werkzeugnamen einschleusen.
+    ``{"untrusted": true, "tool": name, "data": {...}}``. Andere Tools oder
+    ungepackte Antworten duerfen keine Werkzeugnamen einschleusen.
     """
     names: list[str] = []
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("role") != "tool":
+            continue
+        if allowed_call_ids is not None and msg.get("tool_call_id") not in allowed_call_ids:
             continue
         try:
             payload = json.loads(str(msg.get("content") or "{}"))
@@ -66,12 +71,9 @@ def extract_discovered_tool_names(messages: list[dict[str, Any]]) -> list[str]:
             continue
         if not isinstance(payload, dict):
             continue
-        if payload.get("untrusted") is True:
-            if payload.get("tool") != "find_tools":
-                continue
-            inner = payload.get("data")
-        else:
-            inner = payload
+        if payload.get("untrusted") is not True or payload.get("tool") != "find_tools":
+            continue
+        inner = payload.get("data")
         if not isinstance(inner, dict):
             continue
         raw_names = inner.get("tool_names")

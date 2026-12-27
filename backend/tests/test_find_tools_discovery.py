@@ -25,11 +25,12 @@ def test_extract_discovered_tool_names_reads_untrusted_envelope():
             }),
         }
     ]
-    assert extract_discovered_tool_names(messages) == [
+    assert extract_discovered_tool_names(messages, allowed_call_ids={"call_1"}) == [
         "read_blueprint",
         "read_node_capacity",
         "propose_server_create",
     ]
+    assert extract_discovered_tool_names(messages, allowed_call_ids={"other"}) == []
 
 
 def test_extract_discovered_tool_names_ignores_other_tools():

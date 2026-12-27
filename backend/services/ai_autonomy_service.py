@@ -94,10 +94,7 @@ def hat_engere_server_freigabe(
         )
         .all()
     )
-    return any(
-        not aktiv or budget < panelweit.max_actions_per_hour
-        for aktiv, budget in zeilen
-    )
+    return any(not aktiv for aktiv, _budget in zeilen)
 
 
 def hourly_usage(db: Session, *, user_id: int, now: datetime | None = None) -> int:
@@ -162,7 +159,6 @@ def autonomy_allows(
         "propose_calendar_event_update",
         "propose_note_create",
         "propose_note_update",
-        "propose_cloudflare_dns_record",
         "project_workspace",
         "project_create",
     ):
