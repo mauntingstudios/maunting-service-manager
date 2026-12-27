@@ -1682,7 +1682,7 @@ def test_pass_code_pools_and_webhooks_migration_roundtrip(pg_wegwerf):
     }
     try:
         script = ScriptDirectory.from_config(config)
-        assert script.get_heads() == ["20261220_02"]
+        assert script.get_heads() == ["20261221_01"]
 
         Base.metadata.create_all(engine)
         command.stamp(config, "head")
@@ -1905,7 +1905,7 @@ def test_shop_slots_applied_migration_roundtrip(pg_wegwerf):
             version = conn.execute(
                 text("SELECT version_num FROM alembic_version")
             ).scalar()
-            assert version == "20261220_02"
+            assert version == "20261221_01"
             werte = dict(
                 conn.execute(
                     text(

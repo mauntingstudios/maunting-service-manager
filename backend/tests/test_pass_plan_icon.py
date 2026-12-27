@@ -23,7 +23,7 @@ def _make_png_bytes(size: tuple[int, int] = (128, 64), color=(16, 185, 129, 255)
 
 def _make_animated_gif_bytes(frames: int = 2, size: tuple[int, int] = (64, 64)) -> bytes:
     imgs = [
-        Image.new("RGBA", size, (16 + i * 20, 120, 200, 255))
+        Image.new("RGBA", size, ((16 + i * 20) % 256, (120 + i * 7) % 256, (200 + i * 13) % 256, 255))
         for i in range(frames)
     ]
     buf = io.BytesIO()
@@ -79,17 +79,17 @@ def test_sanitize_rejects_svg_and_too_many_frames() -> None:
         pass_icon_service.sanitize_pass_icon_upload(too_many)
 
 
-def test_upload_replace_serve_and_delete_plan_icon(db_session, test_user, tmp_path, monkeypatch) -> None:
+def test_upload_replace_serve_and_delete_plan_icon(db, owner_user, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(settings, "panel_config_dir", str(tmp_path))
-    monkeypatch.setattr(pass_service, "passes_enabled", lambda db=None: True)
+    monkeypatch.setattr(pass_service, "passes_enabled", lambda _db=None: True)
 
-    plans = pass_entitlement_service.ensure_default_pass_plans(db_session)
-    db_session.commit()
+    plans = pass_entitlement_service.ensure_default_pass_plans(db)
+    db.commit()
     target = next(p for p in plans if p.slug == "pro")
 
     # 1. Animiertes GIF hochladen
     uploaded = pass_service.upload_plan_icon_admin(
-        db_session, test_user, target.id, _make_animated_gif_bytes(frames=2)
+        db, owner_user, target.id, _make_animated_gif_bytes(frames=2)
     )
     assert uploaded["icon_is_animated"] is True
     assert uploaded["icon_version"]
@@ -99,7 +99,7 @@ def test_upload_replace_serve_and_delete_plan_icon(db_session, test_user, tmp_pa
     assert "icon_filename" not in uploaded
     assert "icon_static_filename" not in uploaded
 
-    db_session.refresh(target)
+    db.refresh(target)
     old_main = Path(pass_icon_service.pass_icons_dir(), target.icon_filename)
     old_static = Path(pass_icon_service.pass_icons_dir(), target.icon_static_filename)
     assert old_main.exists()
@@ -107,7 +107,7 @@ def test_upload_replace_serve_and_delete_plan_icon(db_session, test_user, tmp_pa
 
     # 2. Abruf (versioniert & static)
     raw_anim, etag_anim, is_ver = pass_service.get_plan_icon_asset(
-        db_session, target.id, static=False, version=uploaded["icon_version"]
+        db, target.id, static=False, version=uploaded["icon_version"]
     )
     assert is_ver is True
     assert etag_anim.startswith('"pass-icon-')
@@ -115,7 +115,7 @@ def test_upload_replace_serve_and_delete_plan_icon(db_session, test_user, tmp_pa
         assert getattr(img, "n_frames", 1) == 2
 
     raw_static, _, is_ver_wrong = pass_service.get_plan_icon_asset(
-        db_session, target.id, static=True, version="wrong"
+        db, target.id, static=True, version="wrong"
     )
     assert is_ver_wrong is False
     with Image.open(io.BytesIO(raw_static)) as img:
@@ -123,25 +123,25 @@ def test_upload_replace_serve_and_delete_plan_icon(db_session, test_user, tmp_pa
 
     # 3. Ersetzen durch statisches PNG räumt alte Dateien auf
     replaced = pass_service.upload_plan_icon_admin(
-        db_session, test_user, target.id, _make_png_bytes()
+        db, owner_user, target.id, _make_png_bytes()
     )
     assert replaced["icon_is_animated"] is False
     assert replaced["icon_version"] != uploaded["icon_version"]
     assert not old_main.exists()
     assert not old_static.exists()
 
-    db_session.refresh(target)
+    db.refresh(target)
     new_main = Path(pass_icon_service.pass_icons_dir(), target.icon_filename)
     assert new_main.exists()
 
     # 4. Profil-Zusammenfassung enthält Icon-URL, aber keinen Dateinamen
-    summary = pass_service.get_profile_pass_summary(db_session, test_user.id)
+    summary = pass_service.get_profile_pass_summary(db, owner_user.id)
     assert summary is not None
     assert "icon_url" in summary
     assert "icon_filename" not in summary
 
     # 5. Entfernen räumt Dateien auf und setzt Felder zurück
-    cleared = pass_service.delete_plan_icon_admin(db_session, test_user, target.id)
+    cleared = pass_service.delete_plan_icon_admin(db, owner_user, target.id)
     assert cleared["icon_url"] is None
     assert cleared["icon_static_url"] is None
     assert cleared["icon_is_animated"] is False
