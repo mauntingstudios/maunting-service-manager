@@ -308,15 +308,17 @@ def darf_handeln(db: Session, user: User) -> bool:
     Anlegen.
     """
     from models import AiAutonomyGrant
+    from services import ai_worker_limits
 
     if not permission_service.has_global_permission(db, user, "ai.autonomous.use"):
+        return False
+    if ai_worker_limits.autonomie_aktionen_pro_stunde() <= 0:
         return False
     return (
         db.query(AiAutonomyGrant.id)
         .filter(
             AiAutonomyGrant.user_id == user.id,
             AiAutonomyGrant.enabled.is_(True),
-            AiAutonomyGrant.max_actions_per_hour > 0,
         )
         .first()
         is not None
