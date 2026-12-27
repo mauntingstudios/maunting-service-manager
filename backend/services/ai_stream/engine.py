@@ -1346,22 +1346,17 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
             # Aktive Tool-Suche im Loop (`find_tools`): neu gefundene erlaubte
             # Werkzeuge nur hinten anhaengen, damit das Cache-Praefix stabil bleibt.
             if any(getattr(c, "name", None) == "find_tools" for c in rundenaufrufe):
-                gefundene_namen: list[str] = []
-                for msg in provider_messages[vorher_msg_len:]:
-                    if not isinstance(msg, dict) or msg.get("role") != "tool":
-                        continue
-                    try:
-                        payload = json.loads(str(msg.get("content") or "{}"))
-                    except (TypeError, ValueError):
-                        continue
-                    if isinstance(payload, dict) and isinstance(payload.get("tool_names"), list):
-                        for name in payload["tool_names"]:
-                            if isinstance(name, str) and name:
-                                gefundene_namen.append(name)
+                from services.ai_tools.tool_discovery import (
+                    append_discovered_tools,
+                    extract_discovered_tool_names,
+                )
+
+                gefundene_namen = extract_discovered_tool_names(
+                    provider_messages[vorher_msg_len:]
+                )
                 if gefundene_namen:
                     from services.ai_action_service import provider_tool_definitions
                     from services.ai_tool_registry import herkunft_schnitt, rollen_ausschluss
-                    from services.ai_tools.tool_discovery import append_discovered_tools
 
                     erlaubte_im_lauf = (
                         herkunft_schnitt(vorbereitung.angebotene_werkzeuge, herkunft)

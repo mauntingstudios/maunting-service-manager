@@ -529,9 +529,12 @@ def lageblock(
     # der Block für alle anderen byteweise beim Alten bleibt. Was „enger" heißt,
     # steht in `ai_autonomy_service`: die Autonomiebedingung wohnt dort und
     # nirgends sonst.
-    if freigabe is not None and freigabe.enabled and freigabe.max_actions_per_hour > 0:
+    from services import ai_worker_limits
+
+    panel_limit = ai_worker_limits.autonomie_aktionen_pro_stunde()
+    if freigabe is not None and freigabe.enabled and panel_limit > 0:
         zeilen.append(
-            f"Autonomer Modus: aktiv, {freigabe.max_actions_per_hour} "
+            f"Autonomer Modus: aktiv, {panel_limit} "
             f"Aktionen/Stunde, davon {verbraucht} verbraucht."
         )
         sofortlauf = (

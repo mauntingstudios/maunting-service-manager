@@ -12,6 +12,7 @@ Caching-Invariante:
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -45,6 +46,41 @@ FIND_TOOLS_DEF = _function(
     },
     ["query"],
 )
+
+
+def extract_discovered_tool_names(messages: list[dict[str, Any]]) -> list[str]:
+    """Extrahiert `tool_names` aus `find_tools`-Antworten (auch mit `untrusted`-Umschlag).
+
+    `_ergebnis_schwaerzen` verpackt jedes Werkzeugergebnis als
+    ``{"untrusted": true, "tool": name, "data": {...}}``. Nur Ergebnisse von
+    ``find_tools`` duerfen neue Werkzeuge vorschlagen — andere Tools koennen
+    keine Werkzeugnamen einschleusen.
+    """
+    names: list[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            continue
+        try:
+            payload = json.loads(str(msg.get("content") or "{}"))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("untrusted") is True:
+            if payload.get("tool") != "find_tools":
+                continue
+            inner = payload.get("data")
+        else:
+            inner = payload
+        if not isinstance(inner, dict):
+            continue
+        raw_names = inner.get("tool_names")
+        if not isinstance(raw_names, list):
+            continue
+        for name in raw_names:
+            if isinstance(name, str) and name and name not in names:
+                names.append(name)
+    return names
 
 
 def append_discovered_tools(
@@ -113,7 +149,7 @@ def search_allowed_tools(
     if not defs_by_name:
         return []
 
-    router = SemanticToolRouterAdapter()
+    router = SemanticToolRouterAdapter(tool_schemas=defs_by_name)
     erlaubt_fs = frozenset(defs_by_name.keys())
     router.warm(erlaubt_fs)
     hits = router.select(q, erlaubt_fs, top_k=safe_limit)
