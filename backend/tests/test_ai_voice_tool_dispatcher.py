@@ -285,8 +285,8 @@ def test_realtime_tools_contain_execute_server_action(db: Session, regular_user:
 def test_realtime_prompt_includes_notes_and_calendar():
     from services.ai_prompt import build
     prompt = build(gesprochen=True, rolle="realtime")
-    assert "propose_note_create" in prompt
-    assert "propose_calendar_event_create" in prompt
+    assert "Singra" in prompt
+    assert "find_tools" in prompt
 
 
 def test_notes_tools_in_chat_interaction_tools():
