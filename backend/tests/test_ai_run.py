@@ -1325,11 +1325,12 @@ async def test_a_run_that_ran_out_of_rounds_says_so(
     conversation = _conversation(db, regular_user)
     monkeypatch.setattr("services.node_service.is_node_offline", lambda _node: False)
     monkeypatch.setattr("services.docker_service.logs", lambda *_a, **_k: "zeile")
+    monkeypatch.setattr("services.ai_worker_limits.leserunden_je_lauf", lambda: 10)
     # Jede Runde etwas anderes, damit die Schleifenerkennung nicht vorher greift.
     _fake_stream(monkeypatch, [
         [ProviderToolCall(id=f"r{i}", name="read_server_logs",
                           arguments={"server_id": server.id, "lines": 10 + i})]
-        for i in range(ai_stream_service.MAX_TOOL_ROUNDS + 3)
+        for i in range(15)
     ])
 
     run = await _lauf(db, regular_user, conversation, provider)

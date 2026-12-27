@@ -587,7 +587,7 @@ def test_im_sprachgespraech_sagt_die_lage_ob_mitgeschrieben_wird(db: Session) ->
 
 
 def test_der_autonome_modus_steht_so_im_block_wie_darf_handeln_ihn_liest(
-    db: Session,
+    db: Session, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Der Block behauptet nichts, er liest — und zwar dieselbe Quelle.
 
@@ -595,6 +595,7 @@ def test_der_autonome_modus_steht_so_im_block_wie_darf_handeln_ihn_liest(
     wäre: ein Block, der „aktiv“ sagt, während das Anlegen ablehnt, ist
     schlimmer als gar keiner.
     """
+    monkeypatch.setattr("services.ai_worker_limits.autonomie_aktionen_pro_stunde", lambda: 20)
     ohne = _benutzer(db, "ohnefreigabe", "ai.chat.use", "ai.tasks.manage")
     assert ai_task_service.darf_handeln(db, ohne) is False
     assert "Autonomer Modus: nicht aktiv." in ai_lage.lageblock(db, ohne)
@@ -654,7 +655,7 @@ def test_eine_freigabe_fuer_einen_server_verspricht_keinen_sofortlauf_ueberall(
 
 
 def test_ein_ausgenommener_server_nimmt_der_zusage_das_unbedingte(
-    db: Session, test_server,
+    db: Session, test_server, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Panelweit an, ein Server bewusst heraus — dann gilt „sofort" nicht überall.
 
@@ -669,6 +670,7 @@ def test_ein_ausgenommener_server_nimmt_der_zusage_das_unbedingte(
     zusagt wie die panelweite, nimmt nichts weg — für ihn muss der Block
     byteweise der alte bleiben. Sonst stünde der Vorbehalt bald bei jedem.
     """
+    monkeypatch.setattr("services.ai_worker_limits.autonomie_aktionen_pro_stunde", lambda: 20)
     heraus = _benutzer(db, "ausgenommen", "ai.chat.use", "ai.autonomous.use")
     _freigabe(db, heraus, budget=20)
     db.add(AiAutonomyGrant(
@@ -709,23 +711,17 @@ def test_ein_ausgenommener_server_nimmt_der_zusage_das_unbedingte(
 
 
 def test_ein_engeres_server_budget_nimmt_der_zusage_ebenfalls_das_unbedingte(
-    db: Session, test_server,
+    db: Session, test_server, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Abschalten ist nicht der einzige Weg, einen Server enger zu fassen.
 
-    Eine Serverzeile mit ``enabled=True`` und einem **kleineren** Budget kommt
-    durch `autonomie_grundlage` glatt hindurch — und trotzdem hält
-    `autonomy_allows` danach das **benutzerweit** gezählte Stundenkonto
-    (`hourly_usage`) gegen genau dieses kleinere Budget. Ist es aufgebraucht,
-    bekommt der Vorschlag `requires_confirmation=True`, während die Lage
-    weiterhin unbedingt Sofortlauf zusagte: das Modell meldete Vollzug, die
-    Karte stand unbeantwortet.
-
-    Der Vorbehalt hängt deshalb an „diese Serverzeile ist enger als die
-    panelweite" und nicht an „dieser Server ist abgeschaltet".
+    Seit der Zentralisierung gilt ein einheitliches panelweites Stundenlimit;
+    eine Serverzeile mit ``enabled=True`` ist daher nicht enger als die
+    panelweite Freigabe.
     """
     from models import AiActionProposal
 
+    monkeypatch.setattr("services.ai_worker_limits.autonomie_aktionen_pro_stunde", lambda: 20)
     user = _benutzer(db, "engesbudget", "ai.chat.use", "ai.autonomous.use")
     _freigabe(db, user, budget=20)
     db.add(AiAutonomyGrant(
@@ -746,22 +742,18 @@ def test_ein_engeres_server_budget_nimmt_der_zusage_ebenfalls_das_unbedingte(
     ))
     db.commit()
 
-    # Das ist die Tatsache, über die die Lage Auskunft gibt: panelweit trägt
-    # (1 von 20 verbraucht), auf diesem Server ist das Budget aufgebraucht.
+    # Seit der Zentralisierung gilt auch für enabled=True-Serverzeilen das
+    # einheitliche panelweite Stundenbudget (1 von 20 verbraucht).
     assert ai_autonomy_service.autonomy_allows(
         db, user=user, server_id=None, tool_name="propose_config_update"
     ) is True
     assert ai_autonomy_service.autonomy_allows(
         db, user=user, server_id=test_server.id, tool_name="propose_config_update"
-    ) is False
+    ) is True
 
     block = ai_lage.lageblock(db, user)
     assert "Autonomer Modus: aktiv, 20 Aktionen/Stunde, davon 1 verbraucht." in block
-    assert "Für einzelne Server gilt eine engere Freigabe" in block, (
-        "die Lage verspricht Sofortlauf auch auf dem Server, dessen engeres "
-        "Budget bereits aufgebraucht ist"
-    )
-    assert "kann der Vorschlag trotzdem auf die Bestätigung warten" in block
+    assert "Für einzelne Server gilt eine engere Freigabe" not in block
 
 
 def test_eine_abgeschaltete_freigabe_ist_keine(db: Session) -> None:

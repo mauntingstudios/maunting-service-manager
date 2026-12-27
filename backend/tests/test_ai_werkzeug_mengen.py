@@ -52,7 +52,7 @@ MENGEN = {
         "cloudflare_list_dns_records", "cloudflare_list_zones", "control_region_camera",
         "desktop_artifact", "desktop_aufraeumen", "desktop_dateien", "desktop_launch_app",
         "desktop_steuern", "desktop_system", "email_read", "email_search",
-        "execute_server_action", "fetch_github_skill", "forget_skill", "get_document_outline", "learn_skill",
+        "execute_server_action", "fetch_github_skill", "find_tools", "forget_skill", "get_document_outline", "learn_skill",
         "learn_team_skill", "list_blueprints", "list_document_comments", "list_documents",
         "list_my_servers", "list_roles", "list_tasks", "list_teams", "list_users", "news_read",
         "notes_read", "popups_read", "project_create", "project_workspace", "read_audit_summary",
@@ -72,7 +72,7 @@ MENGEN = {
         "cloudflare_list_zones", "control_region_camera", "desktop_artifact",
         "desktop_aufraeumen", "desktop_dateien", "desktop_launch_app", "desktop_steuern",
         "desktop_system", "edit_document", "email_read", "email_search",
-        "execute_server_action", "fetch_github_skill", "forget_skill", "frontend_read", "get_document_outline", "learn_skill",
+        "execute_server_action", "fetch_github_skill", "find_tools", "forget_skill", "frontend_read", "get_document_outline", "learn_skill",
         "learn_team_skill", "list_blueprints", "list_document_comments", "list_documents",
         "list_my_servers", "list_roles", "list_server_files", "list_tasks", "list_teams", "list_users",
         "news_read", "notes_read", "popups_read", "project_create", "project_workspace",
@@ -233,17 +233,16 @@ MENGEN = {
     ],
 }
 
-# Stand 20.12.2026: Vorfall-Loeschen ergaenzt (`propose_monitoring_incident` action=delete,
-# `propose_guardian_incident_delete`), sowie `propose_server_rename`.
+# Stand 27.12.2026: `find_tools` fuer aktives Mid-Loop Tool-Discovery ergaenzt.
 KATALOG = [
-    (False, False, "off", 154, "590ce9a270c5fdc3ee867d3bd05d551270ecbc28a438f9c8b63bf8ed67f7c9b9"),
-    (False, False, "review", 154, "9e876513f4c956327accacaab2e09c4473e4597e9741879c537c4106227da57f"),
-    (False, True, "off", 156, "cc93c39761d6c5052dec0326e261a0678c6018ee7b5ff651057e6750c5807c98"),
-    (False, True, "review", 156, "7d3cac72d0058b3581d4801ae62bdd2c2fdd8c052261c32f2d42a62a6f1902e6"),
-    (True, False, "off", 156, "f06ad88d001030e1d07d1f5ec6ccf2b20f4be1fe5025a9fe9227acddd8c3c70d"),
-    (True, False, "review", 156, "562fdfcfc8d624036dee32b0a6b47e1bf7fdddce11b1ec86afcbe9707a56bb5b"),
-    (True, True, "off", 158, "ba59cbe66750d6e6bb819baa9ce6c309866c61f36982d7908e569c3a1239f707"),
-    (True, True, "review", 158, "54c484f917a42a6b60c231424d74edb90ce7d674098299ef9a3006cedd6f48b9"),
+    (False, False, "off", 155, "b92cf21a7869f182e52bf95b8aea24845e0c07354b3f778c3117495be79e0e6c"),
+    (False, False, "review", 155, "a6a64ba5df7b9913bcc16d62a68b38785539b0f1329667940ab824166338ab82"),
+    (False, True, "off", 157, "82c76592c36390f208c447de8ded85f3fc349551f084ff519c51ea7f104eefe5"),
+    (False, True, "review", 157, "df9f84f1c2fa3d60005626533fa0f14da26aa144e2ee591c5540d0a4abc5c2cb"),
+    (True, False, "off", 157, "465178f848cc75c2e793d52b73495c3fd49cf4853bfb3e73ff85b723c400cd99"),
+    (True, False, "review", 157, "fe65f4e93349642183a6031ce70b8476baed32a928b401bb097756eb6c41c371"),
+    (True, True, "off", 159, "900f5cab1617f778d466efbe7ebaa5841575c0987646e1b86292db9c0244cb76"),
+    (True, True, "review", 159, "32f159f83cd01b4cf24027a342ac555c79f9909b164a97c654cb318016c1d0ed"),
 ]
 
 SPRACHE_KATALOG_HASH = "d616c67eee2793c462ef37b9540cffa53dc445688fbd8a890aa3e82bc41cf266"
@@ -353,4 +352,4 @@ def test_der_import_der_ki_schicht_bleibt_moeglich() -> None:
         "services.ai_tool_compat",
     ):
         importlib.import_module(modul)
-    assert len(registry.WERKZEUGE) == 161
+    assert len(registry.WERKZEUGE) == 162

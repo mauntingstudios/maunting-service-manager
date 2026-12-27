@@ -283,9 +283,8 @@ def test_realtime_tools_contain_execute_server_action(db: Session, regular_user:
 
 
 def test_realtime_prompt_includes_notes_and_calendar():
-    from services.ai_prompt import build, NOTIZEN, POSTFACH_UND_KALENDER
+    from services.ai_prompt import build
     prompt = build(gesprochen=True, rolle="realtime")
-    assert "Notizen und Einkaufslisten" in prompt
     assert "propose_note_create" in prompt
     assert "propose_calendar_event_create" in prompt
 

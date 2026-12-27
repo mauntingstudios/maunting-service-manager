@@ -268,7 +268,7 @@ class TestKatalogschnitt:
     def test_hotset_enthaelt_ask_user_und_read_web_page_nur_fuer_chat_rollen(self) -> None:
         from services.tool_selection_port import HOTSET
 
-        assert {"ask_user", "read_web_page"} <= HOTSET
+        assert {"ask_user", "find_tools"} <= HOTSET
         assert "ask_user" in _katalog("gehirn")
         assert "ask_user" in _katalog("voll")
         assert "ask_user" not in _katalog("worker")

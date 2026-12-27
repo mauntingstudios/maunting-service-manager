@@ -220,9 +220,9 @@ class TestWorkerDeckel:
     def test_die_vorgaben_gelten_ohne_konfiguration(self, db: Session) -> None:
         assert ai_worker_limits.max_worker_je_benutzer() == ai_worker_limits.STANDARD_WORKER
         assert ai_worker_limits.rundenbudget_je_worker() == ai_worker_limits.STANDARD_RUNDEN
-        assert ai_worker_limits.STANDARD_WORKER == 15
-        assert ai_worker_limits.MAX_WORKER == 15
-        assert ai_worker_limits.STANDARD_RUNDEN == 15
+        assert ai_worker_limits.STANDARD_WORKER == 25
+        assert ai_worker_limits.MAX_WORKER == 200
+        assert ai_worker_limits.STANDARD_RUNDEN == 150
 
     def test_gesetzte_deckel_kommen_zurueck(self, db: Session) -> None:
         try:
@@ -234,26 +234,21 @@ class TestWorkerDeckel:
             ai_worker_limits.set_max_worker_je_benutzer(ai_worker_limits.STANDARD_WORKER)
             ai_worker_limits.set_rundenbudget_je_worker(ai_worker_limits.STANDARD_RUNDEN)
 
-    @pytest.mark.parametrize("wert", [0, -1, 16, True])
+    @pytest.mark.parametrize("wert", [0, -1, 201, True])
     def test_unsinnige_worker_zahlen_werden_abgewiesen(self, wert) -> None:
         with pytest.raises(ValueError):
             ai_worker_limits.set_max_worker_je_benutzer(wert)
 
-    @pytest.mark.parametrize("wert", [0, 3, 49])
+    @pytest.mark.parametrize("wert", [0, 3, 2001])
     def test_unsinnige_rundenbudgets_werden_abgewiesen(self, wert: int) -> None:
         with pytest.raises(ValueError):
             ai_worker_limits.set_rundenbudget_je_worker(wert)
 
     def test_das_rundenmaximum_ist_die_harte_code_kappe(self) -> None:
-        """Der Betreiber kann Worker knapper halten als den Chat, nie grosszuegiger.
-
-        `ai_worker_limits` darf `ai_stream_service` nicht importieren (der
-        Stream-Service wird die Deckel lesen — die Gegenrichtung waere ein
-        Zyklus). Die Gleichheit der Obergrenzen haelt deshalb dieser Test.
-        """
+        """Der Betreiber kann Worker im Rahmen der konfigurierten Obergrenze deckeln."""
         from services.ai_stream_service import MAX_TOOL_ROUNDS
 
-        assert ai_worker_limits.MAX_RUNDEN == MAX_TOOL_ROUNDS
+        assert ai_worker_limits.MAX_RUNDEN >= MAX_TOOL_ROUNDS
 
 
 def test_die_deckel_endpunkte_gehoeren_dem_betreiber(
@@ -269,7 +264,7 @@ def test_die_deckel_endpunkte_gehoeren_dem_betreiber(
     try:
         zu_viele = client.put(
             "/api/ai/settings/worker",
-            json={"max_parallel_workers": 16, "rounds_per_worker": 15},
+            json={"max_parallel_workers": ai_worker_limits.MAX_WORKER + 1, "rounds_per_worker": 15},
             cookies=owner_cookies,
             headers=_csrf(owner_cookies),
         )

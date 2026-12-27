@@ -576,6 +576,7 @@ async def test_endless_read_rounds_are_cut_off(
     conversation = _conversation(db, regular_user, server)
     monkeypatch.setattr("services.node_service.is_node_offline", lambda _node: False)
     monkeypatch.setattr("services.docker_service.logs", lambda *_a, **_k: "zeile")
+    monkeypatch.setattr("services.ai_worker_limits.leserunden_je_lauf", lambda: 12)
     # Jede Runde fragt etwas **anderes** — sonst greift die Schleifenerkennung
     # und der Test pruefte sie statt der Rundengrenze. Die beiden Grenzen sind
     # verschiedene Dinge und werden getrennt geprueft
@@ -585,7 +586,7 @@ async def test_endless_read_rounds_are_cut_off(
             id=f"r{index}", name="read_server_logs",
             arguments={"server_id": server.id, "lines": 10 + index},
         )]
-        for index in range(ai_stream_service.MAX_TOOL_ROUNDS + 3)
+        for index in range(20)
     ])
 
     events = await _collect(db, regular_user, conversation, provider)

@@ -93,9 +93,11 @@ def test_eine_handelnde_aufgabe_verlangt_die_autonome_freigabe(db: Session) -> N
     assert aufgabe.kind == "act"
 
 
-def test_ein_budget_von_null_ist_keine_freigabe(db: Session) -> None:
-    """`max_actions_per_hour = 0` heisst: nichts. Dieselbe Lesart wie in
-    `zustaendiger_freigeber` beim Guardian."""
+def test_ein_budget_von_null_ist_keine_freigabe(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ai_worker_limits.autonomie_aktionen_pro_stunde() == 0` heisst: nichts."""
+    monkeypatch.setattr("services.ai_worker_limits.autonomie_aktionen_pro_stunde", lambda: 0)
     user = _benutzer(db, "budgetnull", "ai.tasks.manage", "ai.autonomous.use")
     _freigabe(db, user, budget=0)
     assert ai_task_service.darf_handeln(db, user) is False

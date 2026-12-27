@@ -267,6 +267,7 @@ def angebotene_werkzeuge(
         "list_roles",
         "list_teams",
         "read_team_overview",
+        "execute_server_action",
     }
     from services.tool_selection_port import HOTSET, pflichtwerkzeuge
     # Aus der App gehören Sehen, Zeigen und Programmstarten immer dazu

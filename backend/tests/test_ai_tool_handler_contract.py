@@ -532,8 +532,9 @@ def test_the_tool_catalogue_stays_within_a_stated_budget(
         # Stand 20.12.2026 (Monitoring-KI-Werkzeuge): 5 Werkzeuge (`read_monitoring_overview`,
         # `propose_monitoring_status_page`, `propose_monitoring_incident`,
         # `propose_monitoring_target`, `propose_monitoring_alert_channel`, ~6.018 Zeichen,
-        # 159 in WERKZEUGE). Gemessen: max. 134.542 Zeichen Desktop-App / 129.430 Panel.
-        assert len(katalog) < 136_000, (
+        # Stand 27.12.2026: `find_tools` ergaenzt (+~2.239 Zeichen im Vollkatalog,
+        # 162 in WERKZEUGE). Gemessen: max. 136.781 Zeichen Desktop-App.
+        assert len(katalog) < 138_000, (
             f"Der Werkzeugkatalog der Herkunft '{herkunft}' ist auf "
             f"{len(katalog)} Zeichen gewachsen. Er geht in jeder Runde mit und "
             "taucht in keiner Budgetrechnung auf. Wer die Grenze anhebt, misst "

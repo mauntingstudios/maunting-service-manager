@@ -1201,6 +1201,7 @@ async def _kontingent_kippt(db, monkeypatch, tmp_path, *, freigabemail: bool):
     user = _benutzer(db, "freigeber")
     _sichtbar(db, user, server)
     _freigabe(db, user, server=server, budget=1)
+    monkeypatch.setattr("services.ai_worker_limits.autonomie_aktionen_pro_stunde", lambda: 1)
     _anbieter(db)
     _vorfall(db, server)
 

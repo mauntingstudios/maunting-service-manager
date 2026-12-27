@@ -191,9 +191,10 @@ def test_a_server_grant_wins_over_the_panel_wide_one(
 
 
 def test_the_hourly_budget_falls_back_to_confirmation(
-    db: Session, regular_user: User
+    db: Session, regular_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Ist das Budget erschoepft, scheitert nichts — es wird nur wieder gefragt."""
+    monkeypatch.setattr("services.ai_worker_limits.autonomie_aktionen_pro_stunde", lambda: 1)
     server, conversation = _setup(
         db,
         regular_user,
@@ -408,6 +409,7 @@ def test_the_last_action_of_an_hour_still_executes(
     Budget von eins genau die eine Aktion, für die es erteilt wurde — die
     Autonomie wäre bei jeder Einstellung um eins zu klein.
     """
+    monkeypatch.setattr("services.ai_worker_limits.autonomie_aktionen_pro_stunde", lambda: 1)
     server, conversation = _setup(
         db,
         regular_user,

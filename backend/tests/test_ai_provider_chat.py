@@ -634,6 +634,9 @@ def test_the_stream_ends_when_the_provider_calls_tools_that_were_never_offered(
             yield StreamChunk("content", "")
 
     monkeypatch.setattr("services.ai_stream_service.stream_chat_completion", fake_stream)
+    monkeypatch.setattr("services.ai_worker_limits.leserunden_je_lauf", lambda: 10)
+    monkeypatch.setattr("services.ai_worker_limits.schreibrunden_je_lauf", lambda: 10)
+    monkeypatch.setattr("services.ai_worker_limits.max_polling_aufrufe", lambda: 10)
 
     response = client.post(
         "/api/ai/conversation/messages/stream",

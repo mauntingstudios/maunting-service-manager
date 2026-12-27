@@ -81,7 +81,7 @@ def test_sanitize_rejects_svg_and_too_many_frames() -> None:
 
 def test_upload_replace_serve_and_delete_plan_icon(db, owner_user, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(settings, "panel_config_dir", str(tmp_path))
-    monkeypatch.setattr(pass_service, "passes_enabled", lambda _db=None: True)
+    monkeypatch.setattr(pass_service, "passes_enabled", lambda db=None: True)
 
     plans = pass_entitlement_service.ensure_default_pass_plans(db)
     db.commit()

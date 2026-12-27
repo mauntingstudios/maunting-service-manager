@@ -449,8 +449,11 @@ async def test_engine_stops_after_repeated_malformed_tool_rounds_at_round_budget
         ]
 
     monkeypatch.setattr(ai_stream_service, "stream_chat_completion", fake_stream)
+    monkeypatch.setattr("services.ai_stream.lifecycle.MAX_TOOL_ROUNDS", 3, raising=False)
     monkeypatch.setattr("services.ai_stream.engine.MAX_TOOL_ROUNDS", 3, raising=False)
     monkeypatch.setattr("services.ai_stream.types.MAX_TOOL_ROUNDS", 3, raising=False)
+    monkeypatch.setattr("services.ai_worker_limits.leserunden_je_lauf", lambda: 3)
+    monkeypatch.setattr("services.ai_worker_limits.schreibrunden_je_lauf", lambda: 3)
 
     run, fehler = ai_stream_service.lauf_beginnen(
         db,
