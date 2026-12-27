@@ -358,7 +358,9 @@ describe('StatusPageSection', () => {
     )
 
     expect(await screen.findByText(/Ohne eigene Domain nutzt die Statusseite/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Zuordnen' }))
+    const assignButton = await screen.findByRole('button', { name: 'Zuordnen' })
+    await waitFor(() => expect(assignButton).toBeEnabled())
+    fireEvent.click(assignButton)
 
     await waitFor(() => {
       const post = vi.mocked(api).mock.calls.find(
