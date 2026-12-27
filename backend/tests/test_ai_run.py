@@ -1329,7 +1329,7 @@ async def test_a_run_that_ran_out_of_rounds_says_so(
     monkeypatch.setattr("services.ai_stream.engine.MAX_TOOL_ROUNDS", 10, raising=False)
     monkeypatch.setattr("services.ai_worker_limits.leserunden_je_lauf", lambda: 10)
     monkeypatch.setattr("services.ai_worker_limits.rundenbudget_je_worker", lambda: 10)
-    monkeypatch.setattr("services.ai_worker_limits.max_polling_aufrufe", lambda: 10)
+    monkeypatch.setattr("services.ai_worker_limits.max_polling_aufrufe", lambda: 0)
     # Jede Runde etwas anderes, damit die Schleifenerkennung nicht vorher greift.
     _fake_stream(monkeypatch, [
         [ProviderToolCall(id=f"r{i}", name="read_server_logs",
