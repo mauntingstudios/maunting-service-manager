@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, Loader2 } from 'lucide-react'
@@ -160,7 +161,7 @@ export function formatRatio(value: number | null | undefined, locale: string): s
 }
 
 /** Leere Namen, doppelte Namen: meldet den ersten Fehler oder null. */
-export function checkNames(names: string[], t: (key: string, opts?: Record<string, unknown>) => string): string | null {
+export function checkNames(names: string[], t: TFunction): string | null {
   const seen = new Set<string>()
   for (const name of names) {
     if (!name.trim()) return t('postgresStudio.validation.emptyName')

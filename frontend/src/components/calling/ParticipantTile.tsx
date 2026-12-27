@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import React, { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Mic, MicOff, Video, VideoOff, VolumeX } from 'lucide-react'
@@ -27,7 +28,7 @@ function useSpur(track: Track | null) {
   return ref
 }
 
-type Uebersetzer = (schluessel: string) => string
+type Uebersetzer = TFunction
 
 function zustandstext(participant: CallParticipant, t: Uebersetzer): string {
   if (participant.isPending) return t('calls.connecting')

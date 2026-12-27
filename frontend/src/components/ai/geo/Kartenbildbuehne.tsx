@@ -71,10 +71,13 @@ export function Kartenbildbuehne({ layer, ausschnitt, location }: Kartenbildbueh
     if (!element) return
     // Eine verborgene Fläche (Handy: anderer Reiter) misst 0 × 0 — dann
     // bleibt die Form, sonst käme beim Umschalten jedes Mal ein neues Bild.
-    const messen = () => {
-      if (element.clientWidth > 0 && element.clientHeight > 0) {
-        setForm(bildformFuer(element.clientWidth, element.clientHeight))
-      }
+    const messen = (eintraege?: ResizeObserverEntry[]) => {
+      // Im Browser misst `clientWidth`; ohne Layout (Testumgebung) traegt der
+      // Eintrag des Beobachters die Größe.
+      const kasten = eintraege?.[0]?.contentRect
+      const breite = element.clientWidth || kasten?.width || 0
+      const hoehe = element.clientHeight || kasten?.height || 0
+      if (breite > 0 && hoehe > 0) setForm(bildformFuer(breite, hoehe))
     }
     messen()
     if (typeof ResizeObserver === 'undefined') {

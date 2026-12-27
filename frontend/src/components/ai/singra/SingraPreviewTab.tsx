@@ -57,7 +57,7 @@ export interface SingraPreviewTabProps {
   setInspectTargetChatId: (id: string) => void
   fixTargetChatId: string
   setFixTargetChatId: (id: string) => void
-  previewIframeRef: RefObject<HTMLIFrameElement>
+  previewIframeRef: RefObject<HTMLIFrameElement | null>
   previewSrcDoc: string | null
   previewError: { message: string; detail?: string } | null
   previewErrorDismissed: boolean

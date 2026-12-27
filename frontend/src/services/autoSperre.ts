@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Die automatische Sperre — einmal, für Tresor und Messenger.
  *
@@ -30,7 +31,7 @@ export const PRUEFTAKT_MS = 10_000
  */
 export const SPERRFRISTEN_MINUTEN = [0, 1, 5, 10, 15, 30, 60] as const
 
-type Uebersetzer = (schluessel: string, werte?: Record<string, unknown>) => string
+type Uebersetzer = TFunction
 
 /**
  * Baut die Auswahl für beide Oberflächen.

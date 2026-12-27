@@ -87,7 +87,10 @@ export function DocsApp() {
         if (user && daten?.uid) cacheDocument(user.id, daten)
       } catch (error) {
         const gecacht = user ? loadCachedDocuments(user.id).find((eintrag) => eintrag?.uid === docUid) : undefined
-        if (!online && gecacht) {
+        // Eine Antwort des Servers (etwa 403) ist kein Netzausfall: dann gilt
+        // ihr Grund, nicht die Kopie auf dem Geraet.
+        const hatAntwort = typeof (error as { status?: number })?.status === 'number'
+        if (!online && !hatAntwort && gecacht) {
           setDetail({
             ...gecacht,
             default_role: gecacht.role,

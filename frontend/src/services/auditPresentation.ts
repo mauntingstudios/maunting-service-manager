@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Reine Hilfsfunktionen fuer die Audit-UI.
  *
@@ -309,7 +310,7 @@ export function auditOperation(details: string | null | undefined): string | nul
   return typeof wert === 'string' && wert.trim() ? wert.trim().toLowerCase() : null
 }
 
-type Uebersetzen = (key: string, options?: Record<string, unknown>) => string
+type Uebersetzen = TFunction
 
 /**
  * Beschriftet eine Aktion in der App-Sprache.

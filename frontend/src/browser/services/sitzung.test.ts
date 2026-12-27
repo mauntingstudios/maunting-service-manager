@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => {
   }
   return {
     herzschlag: { ablehnen: null as null | ((e: unknown) => void) },
+    stillAnmeldenFehler: null as Error | null,
+    stillAnmeldenHaengt: false,
     stillAnmeldenErgebnis: { status: 'erfolg' } as { status: 'erfolg' } | { status: 'offline' } | { status: 'abgelehnt'; grund: 'kein_token' | 'verweigert' },
     konfigObj: { backend_url: 'https://panel.example', eingerichtet: true } as { backend_url: string; eingerichtet: boolean } | null,
     konfigFehler: null as Error | null,
@@ -58,7 +60,12 @@ vi.mock('@/desktop/transport', () => ({
   SESSION_RESTORED_EVENT: 'msm:session-restored',
   benachrichtigeSitzungWiederhergestellt: mocks.benachrichtigeSitzungWiederhergestellt,
   registriereSitzungsReconnect: mocks.registriereSitzungsReconnect,
-  stillAnmeldenDetail: () => Promise.resolve(mocks.stillAnmeldenErgebnis),
+  stillAnmeldenDetail: () =>
+    mocks.stillAnmeldenHaengt
+      ? new Promise(() => {})
+      : mocks.stillAnmeldenFehler
+        ? Promise.reject(mocks.stillAnmeldenFehler)
+        : Promise.resolve(mocks.stillAnmeldenErgebnis),
 }))
 vi.mock('@/stores/authStore', () => ({
   useAuthStore: {
@@ -83,6 +90,8 @@ beforeEach(() => {
   ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
   mocks.herzschlag.ablehnen = null
   mocks.stillAnmeldenErgebnis = { status: 'erfolg' }
+  mocks.stillAnmeldenFehler = null
+  mocks.stillAnmeldenHaengt = false
   mocks.konfigObj = { backend_url: 'https://panel.example', eingerichtet: true }
   mocks.konfigFehler = null
   mocks.authState.user = { id: 'u1' }
@@ -206,5 +215,35 @@ describe('Sitzung', () => {
     const okAn = await verbindeErneut!()
     expect(okAn).toBe(true)
     expect(mocks.benachrichtigeSitzungWiederhergestellt).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * Ein Fehler beim Wiederherstellen ist kein Beweis fuer eine fehlende
+   * Kopplung: Frueher blieb der Pruefzustand stehen, und der sieht in Pontis
+   * wie "gekoppelt" aus, waehrend keine Anfrage durchgeht (12.12.2026).
+   */
+  it('wertet einen Fehler beim Wiederherstellen als offline statt im Pruefzustand zu bleiben', async () => {
+    vi.useFakeTimers()
+    mocks.stillAnmeldenFehler = new Error('Schluesselfach nicht lesbar')
+    renderHook(() => useSitzungsLauf())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    const stand = useSitzung.getState().stand
+    expect({ stand, gekoppelt: istGekoppelt(stand) }).toEqual({ stand: 'offline', gekoppelt: true })
+  })
+
+  it('laesst den Pruefzustand nach der Frist ablaufen, wenn die stille Anmeldung haengt', async () => {
+    vi.useFakeTimers()
+    mocks.stillAnmeldenHaengt = true
+    renderHook(() => useSitzungsLauf())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(useSitzung.getState().stand).toBe('pruefen')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(useSitzung.getState().stand).toBe('offline')
   })
 })

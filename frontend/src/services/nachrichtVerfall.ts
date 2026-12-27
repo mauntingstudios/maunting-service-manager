@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Verschwindende Nachrichten.
  *
@@ -87,7 +88,7 @@ export const VERFALL_STUFEN = [
 export type VerfallSekunden = (typeof VERFALL_STUFEN)[number]['sekunden']
 
 /** Was `t` können muss — mehr braucht diese Datei von i18next nicht. */
-type Uebersetzer = (schluessel: string, werte?: Record<string, unknown>) => string
+type Uebersetzer = TFunction
 
 export function istBekannteStufe(sekunden: unknown): sekunden is VerfallSekunden {
   return VERFALL_STUFEN.some((s) => s.sekunden === Number(sekunden))

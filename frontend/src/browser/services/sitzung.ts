@@ -56,8 +56,27 @@ export function istGekoppelt(stand: SitzungsStand): boolean {
 
 const HERZSCHLAG_MS = 45_000
 const NACHFRAGEN_MS = 20_000
+/** So lange darf der Pruefzustand nach dem Start hoechstens stehen. */
+const PRUEF_FRIST_MS = 30_000
 
+/**
+ * Stille Anmeldung beim Start und beim Wiederanlauf.
+ *
+ * Ein Fehler beim Wiederherstellen ist kein Beweis fuer eine fehlende Kopplung.
+ * Er wird deshalb als `offline` gewertet: die Nachfrageschleife laeuft weiter.
+ * Bis 12.12.2026 blieb stattdessen der Pruefzustand stehen — und der blendet
+ * den Kopplungshinweis aus, sah also "scheinbar gekoppelt" aus, ohne eine
+ * Verbindung zu haben. MSS faengt denselben Fehler an seiner Startstelle ab.
+ */
 async function anmeldenMitFrist(): Promise<SitzungsStand> {
+  try {
+    return await anmeldungPruefen()
+  } catch {
+    return 'offline'
+  }
+}
+
+async function anmeldungPruefen(): Promise<SitzungsStand> {
   const ergebnis = await stillAnmeldenDetail()
   if (ergebnis.status === 'offline') return 'offline'
   if (ergebnis.status === 'abgelehnt') return ergebnis.grund === 'kein_token' ? 'aus' : 'abgelehnt'
@@ -142,6 +161,18 @@ export function useSitzungsLauf(): void {
       aktiv = false
     }
   }, [])
+
+  // Der Pruefzustand ist ein Durchgang, kein Dauerzustand. Haengt die stille
+  // Anmeldung (IPC, Web-Lock, langsames Panel), gilt nach der Frist `offline`;
+  // die Nachfrageschleife unten uebernimmt dann von selbst und die Oberflaeche
+  // behauptet keine Kopplung mehr, die es gerade nicht gibt.
+  useEffect(() => {
+    if (stand !== 'pruefen') return
+    const frist = setTimeout(() => {
+      if (useSitzung.getState().stand === 'pruefen') useSitzung.getState().setzen('offline')
+    }, PRUEF_FRIST_MS)
+    return () => clearTimeout(frist)
+  }, [stand])
 
   useEffect(() => {
     const abgemeldet = () => useSitzung.getState().setzen('aus')

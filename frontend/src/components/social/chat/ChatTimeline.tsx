@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Lock, Mic, Shield, Sparkles } from 'lucide-react'
@@ -11,8 +12,8 @@ export interface PartnerAktivitaet {
 }
 
 interface ChatTimelineProps {
-  scrollRef: React.RefObject<HTMLDivElement>
-  endeRef: React.RefObject<HTMLDivElement>
+  scrollRef: React.RefObject<HTMLDivElement | null>
+  endeRef: React.RefObject<HTMLDivElement | null>
   nachrichten: ChatMessage[]
   laedt: boolean
   /** Vor dieser Nachricht steht „Neue Nachrichten". */
@@ -54,7 +55,7 @@ export function tagesSchluessel(iso: string | null | undefined): string {
 /** „Heute", „Gestern" oder das Datum in der Sprache der Oberfläche. */
 export function formatChatDateBadge(
   isoDateString: string,
-  t: (schluessel: string) => string,
+  t: TFunction,
   sprache: string,
   jetzt: Date = new Date(),
 ): string {

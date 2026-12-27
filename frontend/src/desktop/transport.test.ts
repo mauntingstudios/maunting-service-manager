@@ -295,3 +295,43 @@ describe('native Sitzung', () => {
     }
   })
 })
+
+
+/**
+ * Ein Schreibfehler im OS-Tresor darf die Anmeldung nicht wegwerfen: Die
+ * Rotation ist gelungen, das Access-Token liegt im Speicher. Bis 12.12.2026
+ * warf der Fehler die ganze Wiederherstellung weg — in Pontis blieb nach einem
+ * Neustart nur der Pruefzustand uebrig, der wie "gekoppelt" aussah
+ * (am alten Stand rot).
+ */
+describe('native Sitzung: Tresor-Schreibfehler bei der Rotation', () => {
+  beforeEach(() => {
+    invokeMock.mockReset()
+    transportEinrichten()
+    setzeAccessToken(null)
+  })
+
+  afterEach(() => {
+    setzeAccessToken(null)
+    vi.unstubAllGlobals()
+  })
+
+  it('gibt die Sitzung trotz Schreibfehler frei und behaelt das alte Tresor-Token', async () => {
+    const { istAngemeldet, stillAnmeldenDetail } = await import('./transport')
+    invokeMock.mockImplementation((befehl: string) => {
+      if (befehl === 'refresh_token_laden') return Promise.resolve('tresor-refresh')
+      if (befehl === 'refresh_token_speichern') return Promise.reject(new Error('Credential Manager verweigert'))
+      return Promise.resolve(null)
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(antwort(200, { access_token: 'neues-token', refresh_token: 'neuer-refresh' }))),
+    )
+
+    await expect(stillAnmeldenDetail()).resolves.toEqual({ status: 'erfolg' })
+    expect(istAngemeldet()).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith('refresh_token_speichern', { token: 'neuer-refresh' })
+    // Der alte Token bleibt im Tresor: er ist kein Grund, das Geraet zu entkoppeln.
+    expect(invokeMock).not.toHaveBeenCalledWith('refresh_token_loeschen')
+  })
+})

@@ -396,7 +396,13 @@ pub fn download(
     fs::rename(&part_pfad, &ziel_pfad)
         .map_err(|e| format!("Konnte heruntergeladene Datei nicht atomar übernehmen: {e}"))?;
 
-    let sha256_berechnet = format!("{:x}", hasher.finalize());
+    // sha2 0.11 gibt den Digest als `Array` zurueck; der Trait `LowerHex`
+    // fehlt dort. Hex selbst schreiben, statt eine neue Kiste einzuziehen.
+    let sha256_berechnet: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let status = if let Some(erwartet) = sha256_herausgeber {
         let bereinigt_erwartet = erwartet.trim().to_lowercase();
         if bereinigt_erwartet == sha256_berechnet.to_lowercase() {

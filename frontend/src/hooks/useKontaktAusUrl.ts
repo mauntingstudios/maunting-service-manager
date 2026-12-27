@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Ein Gespräch aus der Adresse öffnen — aber nur, wenn es eines gibt.
  *
@@ -47,7 +48,7 @@ export interface KontaktAusUrlOptionen {
   setActiveGroup: Dispatch<SetStateAction<ChatGroupItem | null>>
   searchParams: URLSearchParams
   setSearchParams: SetURLSearchParams
-  t: (schluessel: string) => string
+  t: TFunction
 }
 
 export interface KontaktAusUrl {

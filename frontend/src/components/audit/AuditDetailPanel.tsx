@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Copy, X } from 'lucide-react'
@@ -39,7 +40,7 @@ function wertText(wert: unknown): string {
   return JSON.stringify(wert)
 }
 
-function zielText(row: AuditLogRow, uebersetzen: (key: string, options?: Record<string, unknown>) => string): string {
+function zielText(row: AuditLogRow, uebersetzen: TFunction): string {
   if (!row.target_type) return formatAuditTarget(row)
   const typ = uebersetzen(`audit.targetTypes.${row.target_type}`, { defaultValue: row.target_type })
   if (row.target_id == null) return typ

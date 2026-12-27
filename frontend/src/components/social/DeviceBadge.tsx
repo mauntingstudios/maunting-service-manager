@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Kurzinfo } from '@maunting/ui'
@@ -88,7 +89,7 @@ export function DeviceBadge({
 function artFuer(
   client: PraesenzClient | string | null | undefined,
   deviceType: DeviceType | string | null | undefined,
-  t: (schluessel: string) => string,
+  t: TFunction,
 ): { text: string; farbe: string; symbol: ReactNode } {
   if (client === 'pontis') {
     return { text: t('presence.client.pontis'), farbe: 'text-primary/90', symbol: Kompass }

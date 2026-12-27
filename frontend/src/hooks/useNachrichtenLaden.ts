@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Nachrichten laden und anzeigen — ohne Mailbox, Queue oder Ratchet.
  *
@@ -40,7 +41,7 @@ export interface NachrichtenLadenOptionen {
   hatMehrRef: { current: boolean }
   laedtAeltereRef: { current: boolean }
   gruppenrechteVon: (konto: number) => Set<string>
-  t: (schluessel: string, werte?: Record<string, unknown>) => string
+  t: TFunction
   messages: ChatMessage[]
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>
   setLoadingMessages: Dispatch<SetStateAction<boolean>>

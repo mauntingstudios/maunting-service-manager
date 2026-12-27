@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Eine Chat-Nachricht melden.
  *
@@ -15,7 +16,7 @@ import { NotificationService } from '@/services/notificationService'
 import { beanspruche } from './einmalig'
 import { melde, planeMeldung } from './hub'
 
-type Uebersetzer = (schluessel: string, werte?: Record<string, unknown>) => string
+type Uebersetzer = TFunction
 
 export interface ChatMeldungEingang {
   /** Die blinde Mailbox des Gesprächs. */

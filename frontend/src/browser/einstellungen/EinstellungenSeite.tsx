@@ -4,7 +4,7 @@
  * Kategorien als wischbare Reiterleiste oben. Die Kategorie steht in der
  * Adresse des Tabs, nicht in einem Zustand daneben.
  */
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, type JSX } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 

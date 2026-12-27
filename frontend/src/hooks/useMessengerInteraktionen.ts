@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Reagieren, Anheften und Weiterleiten — die Wege, die eine bestehende
  * Nachricht noch einmal in Bewegung setzen.
@@ -40,7 +41,7 @@ import { istAbweisung, type SteuerAusgang, type SteuerEintrag } from '@/services
 import { toast } from '@/stores/toastStore'
 
 interface Optionen {
-  t: (schluessel: string, werte?: Record<string, unknown>) => string
+  t: TFunction
   currentUserId: number
   blindMailboxId: string
   chatType: 'direct' | 'group' | null

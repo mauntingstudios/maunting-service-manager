@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Das Funken-Abzeichen — in der Chatliste, im Chatkopf und in der Freundesliste.
  *
@@ -37,7 +38,7 @@ export function funkenZeilen(
   z: FunkenZustand,
   name: string,
   jetzt: number,
-  t: (k: string, o?: Record<string, unknown>) => string,
+  t: TFunction,
 ): { kopf: string; lage: string } {
   const hours = stundenBis(z.deadlineAt, jetzt)
   const kopf = t('messenger.streak.active', { count: z.streakCount, name })
@@ -75,7 +76,7 @@ export function funkenText(
   z: FunkenZustand,
   name: string,
   jetzt: number,
-  t: (k: string, o?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   const { kopf, lage } = funkenZeilen(z, name, jetzt, t)
   return [kopf, lage].filter(Boolean).join(' · ')

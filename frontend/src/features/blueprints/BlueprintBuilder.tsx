@@ -223,7 +223,7 @@ export function BlueprintBuilder({ mode, sourceId, entries, onClose, onSaved }: 
   const issueFor = (path: string) => {
     if (!showErrors && !touched.has(path)) return undefined
     const issue = issues.find(current => current.path === path)
-    return issue ? t(issue.key, issue.values) : undefined
+    return issue ? t(issue.key, issue.values ?? {}) : undefined
   }
 
   const currentIndex = sectionIds.indexOf(section)
@@ -1384,7 +1384,7 @@ export function BlueprintBuilder({ mode, sourceId, entries, onClose, onSaved }: 
                   className="text-left text-xs underline underline-offset-2 hover:opacity-80"
                   onClick={() => setSection(sectionForIssue(issue.path))}
                 >
-                  <code className="font-mono">{issue.path}</code>: {t(issue.key, issue.values)}
+                  <code className="font-mono">{issue.path}</code>: {t(issue.key, issue.values ?? {})}
                 </button>
               </li>
             ))}

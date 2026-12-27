@@ -118,7 +118,8 @@ describe('Lichtbox', () => {
     fireEvent.pointerMove(flaeche, { pointerId: 2, clientX: 2000, clientY: 100 })
     expect(huelle()).toContain('scale(5)')
     fireEvent.pointerMove(flaeche, { pointerId: 2, clientX: 110, clientY: 100 })
-    expect(huelle()).toBe('translate(0px, 0px) scale(1)')
+    // jsdom 31 laesst die zweite Null in `translate(0px, 0px)` weg.
+    expect(huelle()).toMatch(/^translate\(0px(, 0px)?\) scale\(1\)$/)
 
     // Nach dem Spreizen blättert der übrige Finger nicht, auch bei weitem Zug.
     fireEvent.pointerUp(flaeche, { button: 0, pointerId: 2, clientX: 110, clientY: 100 })
@@ -162,7 +163,7 @@ describe('Lichtbox', () => {
     for (let i = 0; i < 30; i++) fireEvent.keyDown(document, { key: '+' })
     expect(transform()).toContain('scale(5)')
     fireEvent.keyDown(document, { key: '0' })
-    expect(transform()).toBe('translate(0px, 0px) scale(1)')
+    expect(transform()).toMatch(/^translate\(0px(, 0px)?\) scale\(1\)$/)
 
     const browser = fireEvent.keyDown(document, { key: '+', ctrlKey: true })
     expect(browser).toBe(true)

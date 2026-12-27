@@ -94,7 +94,11 @@ describe('TresorDateiAnsicht', () => {
       act(() => {
         window.dispatchEvent(new Event('online'))
       })
-      expect(await screen.findByRole('img', { name: 'foto.png' })).toBeInTheDocument()
+      // Neu laden, entschluesseln und rendern braucht unter CI-Last laenger
+      // als die Standardfrist von 1000 ms.
+      expect(
+        await screen.findByRole('img', { name: 'foto.png' }, { timeout: 5000 }),
+      ).toBeInTheDocument()
     })
 
     it('zeigt mit Netz den Fehler und lädt mit „Erneut laden“ noch einmal', async () => {

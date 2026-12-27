@@ -11,6 +11,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import { registriereNativeSitzung, AuthExpiredError } from '@/api/client'
 import { apiUrl } from '@/config/api'
+import { still } from '@/lib/still'
 
 export const SESSION_RESTORED_EVENT = 'msm:session-restored'
 const NACHZIEH_WARTEZEIT_MS = 300
@@ -206,7 +207,19 @@ async function _stillAnmeldenDetailIntern(timeoutMs: number): Promise<AnmeldeErg
   }
 
   accessToken = res.tokens.access_token
-  await invoke('refresh_token_speichern', { token: res.tokens.refresh_token })
+  // Die Rotation ist gelungen — die Sitzung steht, auch wenn der OS-Tresor den
+  // neuen Refresh-Token nicht ablegt (Windows Hello/KCM gesperrt, Credential
+  // Manager verweigert das Ueberschreiben). Bis 12.12.2026 warf dieser
+  // Schreibfehler die ganze Wiederherstellung weg: Pontis blieb danach im
+  // Pruefzustand haengen, der wie "gekoppelt" aussah, waehrend keine Anfrage
+  // mehr durchging. Der alte Token im Tresor bleibt gueltig — fuer gekoppelte
+  // Geraete gibt das Panel denselben, noch unbenutzten Nachfolger erneut aus
+  // (`find_used_refresh_token`).
+  try {
+    await invoke('refresh_token_speichern', { token: res.tokens.refresh_token })
+  } catch (fehler) {
+    still(fehler, 'transport:refreshTokenSpeichern')
+  }
   return { status: 'erfolg' }
 }
 

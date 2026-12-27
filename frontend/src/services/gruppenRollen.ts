@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 /**
  * Das Rechtevokabular einer Gruppe, die eingebauten Rollen — und die eine
  * Frage, die alle stellen: was darf dieses Konto hier eigentlich?
@@ -183,7 +184,7 @@ export function permissionDescKey(recht: string): string {
 export function rollentext(
   wert: string,
   istSystem: boolean,
-  t: (schluessel: string, options?: any) => string,
+  t: TFunction,
 ): string {
   return istSystem ? t(wert) : wert
 }

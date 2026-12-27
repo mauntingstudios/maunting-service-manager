@@ -65,5 +65,7 @@ describe('CreateStoryModal', () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('social.story.share') }))
     expect(toastError).toHaveBeenCalledWith(i18n.t('social.story.imageTooLarge'))
     expect(createStory).not.toHaveBeenCalled()
-  })
+    // jsdom 31 schickt die 8-MiB-Datenadresse beim Zeichnen durch den Parser;
+    // das dauert laenger als die 5 s der Standardfrist.
+  }, 20_000)
 })

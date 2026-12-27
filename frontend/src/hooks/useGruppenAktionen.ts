@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 import { useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 
@@ -27,7 +28,7 @@ import { useCallStore } from '@/stores/useCallStore'
 import { toast } from '@/stores/toastStore'
 
 interface Optionen {
-  t: (schluessel: string, optionen?: Record<string, unknown>) => string
+  t: TFunction
   currentUserId: number
   activeGroup: ChatGroupItem | null
   setActiveGroup: Dispatch<SetStateAction<ChatGroupItem | null>>

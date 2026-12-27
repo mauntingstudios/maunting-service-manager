@@ -1,6 +1,7 @@
 // @vitest-environment node
-import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+
+import { jsxTags, ohneStrings, zeile } from './jsxTags'
 
 /**
  * Ein `title` an einem HTML-Element zeichnet das Betriebssystem: in seinem
@@ -43,20 +44,10 @@ const quellen = import.meta.glob(
 ) as Record<string, string>
 
 function titelStellen(pfad: string, text: string): string[] {
-  const datei = ts.createSourceFile(pfad, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-  const stellen: string[] = []
-  const besuch = (knoten: ts.Node) => {
-    if (ts.isJsxAttribute(knoten) && knoten.name.getText(datei) === 'title') {
-      const tag = (knoten.parent.parent as ts.JsxOpeningLikeElement).tagName.getText(datei)
-      if (!UEBERSCHRIFT.has(tag)) {
-        const zeile = datei.getLineAndCharacterOfPosition(knoten.getStart(datei)).line + 1
-        stellen.push(`${pfad}:${zeile} <${tag}>`)
-      }
-    }
-    ts.forEachChild(knoten, besuch)
-  }
-  besuch(datei)
-  return stellen
+  const rein = ohneStrings(text)
+  return jsxTags(rein)
+    .filter((tag) => !UEBERSCHRIFT.has(tag.name) && /(^|\s)title\s*=/.test(tag.attrs))
+    .map((tag) => `${pfad}:${zeile(rein, tag.start)} <${tag.name}>`)
 }
 
 describe('kein natives title', () => {

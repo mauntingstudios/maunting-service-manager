@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 export type PanelTimeFormat = '24h' | '12h'
 
 export function formatPanelTime(value: string, format: PanelTimeFormat): string {
@@ -44,7 +45,7 @@ export function formatDurationSeconds(seconds: number | null | undefined): strin
  */
 export function formatRelativeTime(
   wann: string | number | Date,
-  t: (schluessel: string, werte?: Record<string, unknown>) => string,
+  t: TFunction,
 ): string {
   const datum = wann instanceof Date ? wann : new Date(wann)
   if (Number.isNaN(datum.getTime())) return '-'
