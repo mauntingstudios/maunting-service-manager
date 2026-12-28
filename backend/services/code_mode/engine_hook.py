@@ -177,7 +177,13 @@ async def execute_code_mode_round(
             ai_run_broker.veroeffentlichen(
                 run_id,
                 "tool",
-                {"name": "search", "status": "ok" if ok else "error", "call_id": call_id, "result": payload},
+                {
+                    "tool_name": "search",
+                    "status": "ok" if ok else "error",
+                    **({"failed": True} if not ok else {}),
+                    "call_id": call_id,
+                    "result": payload,
+                },
             )
             provider_messages.append({
                 "role": "tool",
@@ -217,7 +223,7 @@ async def execute_code_mode_round(
                     run_id,
                     "tool",
                     {
-                        "name": str(prop.get("tool_name") or "proposal"),
+                        "tool_name": str(prop.get("tool_name") or "proposal"),
                         "status": str(prop.get("status") or "pending"),
                         "proposal": prop,
                     },
@@ -264,8 +270,9 @@ async def execute_code_mode_round(
                 run_id,
                 "tool",
                 {
-                    "name": "execute",
+                    "tool_name": "execute",
                     "status": "ok" if outcome.ok else "error",
+                    **({"failed": True} if not outcome.ok else {}),
                     "call_id": call_id,
                     "calls_made": len(outcome.executed_calls),
                 },

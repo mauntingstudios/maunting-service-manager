@@ -168,7 +168,7 @@ def execute_code_mode_script(
     """Fuehrt ein `execute`-Skript in der Sandbox aus und routet jeden `tool.call` durch MSM-Gates."""
     by_name = {entry.name: entry for entry in catalog}
     outcome = CodeModeExecutionOutcome(ok=False)
-    correlation_id = f"cm-{uuid4().hex[:12]}"
+    correlation_id = str(uuid4())
     rpc_count = 0
 
     def _handle_rpc(method: str, params: dict[str, Any]) -> Any:
