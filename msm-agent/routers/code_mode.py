@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 import re
 import socket
 import struct
@@ -30,6 +31,7 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket
 
+from config import settings
 from security.seccomp import container_security_options
 from services import docker_service
 from services.docker_service import DockerUnavailableError, HardeningError, ImageNotFound
@@ -38,10 +40,12 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/containers", tags=["code-mode"])
 
+_SANDBOX_ENTRY_PATH = Path(__file__).resolve().parents[1] / "security" / "code_mode_entry.py"
+_SANDBOX_ENTRY_SOURCE = _SANDBOX_ENTRY_PATH.read_text(encoding="utf-8")
+
 MAX_RPC_FRAME_BYTES = 256 * 1024
 MAX_INIT_FRAME_BYTES = 512 * 1024
 MAX_CODE_BYTES = 128 * 1024
-MAX_ENTRY_SOURCE_BYTES = 64 * 1024
 MAX_OUTPUT_CHARS = 32_000
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MIN_TIMEOUT_SECONDS = 2.0
@@ -188,22 +192,32 @@ def _parse_and_clamp_mem_limit(raw: str) -> tuple[str | None, str | None]:
     return str(clamped), None
 
 
+def _allowed_images() -> frozenset[str]:
+    raw = str(
+        getattr(settings, "allowed_code_mode_images", "python:3.12-slim,python:3.13-slim")
+        or "python:3.12-slim"
+    )
+    items = {part.strip() for part in raw.split(",") if part.strip()}
+    default_img = str(getattr(settings, "coding_sandbox_python_image", "python:3.12-slim") or "python:3.12-slim").strip()
+    if default_img:
+        items.add(default_img)
+    return frozenset(items)
+
+
 def _validate_init_payload(payload: Any) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(payload, dict) or payload.get("type") != "init":
         return None, "Expected init frame"
-    entry_source = payload.get("entry_source")
     code = payload.get("code")
-    image = str(payload.get("image") or "python:3.12-slim").strip()
-    if not isinstance(entry_source, str) or not entry_source.strip():
-        return None, "entry_source is required"
-    if len(entry_source.encode("utf-8")) > MAX_ENTRY_SOURCE_BYTES:
-        return None, "entry_source exceeds size limit"
+    default_img = str(getattr(settings, "coding_sandbox_python_image", "python:3.12-slim") or "python:3.12-slim").strip()
+    image = str(payload.get("image") or default_img).strip()
     if not isinstance(code, str) or not code.strip():
         return None, "code is required"
     if len(code.encode("utf-8")) > MAX_CODE_BYTES:
         return None, "code exceeds size limit"
     if not image or len(image) > 512 or any(ch.isspace() for ch in image):
         return None, "invalid image"
+    if image not in _allowed_images():
+        return None, f"image '{image}' is not allowed"
     try:
         timeout = float(payload.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
     except (TypeError, ValueError):
@@ -231,7 +245,6 @@ def _validate_init_payload(payload: Any) -> tuple[dict[str, Any] | None, str | N
     runtime = str(runtime_raw).strip() if isinstance(runtime_raw, str) and runtime_raw.strip() else None
 
     return {
-        "entry_source": entry_source,
         "code": code,
         "image": image,
         "timeout_seconds": timeout,
@@ -305,7 +318,7 @@ def _run_container_session(
 
     kwargs: dict[str, Any] = {
         "image": params["image"],
-        "command": ["python3", "-u", "-c", params["entry_source"]],
+        "command": ["python3", "-u", "-c", _SANDBOX_ENTRY_SOURCE],
         "detach": True,
         "stdin_open": True,
         "tty": False,

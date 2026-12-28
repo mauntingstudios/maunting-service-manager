@@ -240,7 +240,6 @@ def _run_via_local_agent(
     init_frame = json.dumps(
         {
             "type": "init",
-            "entry_source": _SANDBOX_ENTRY_SOURCE,
             "code": code,
             "image": image,
             "timeout_seconds": timeout,

@@ -53,6 +53,8 @@ def _fragen_behandeln(
     rundentext: str,
     rolle: str = "voll",
     rundendeckel: int = MAX_TOOL_ROUNDS,
+    count_round: bool = True,
+    append_messages: bool = True,
 ) -> _FragenErgebnis | None:
     """Behandelt einen `ask_user`-Aufruf dieser Runde — falls es einen gibt.
 
@@ -107,15 +109,11 @@ def _fragen_behandeln(
         # `provider_messages`. Die Zeile hat nichts kaputt gemacht, aber
         # auch nichts getan, und sie haette den naechsten Leser glauben
         # lassen, hier passiere etwas Notwendiges.
-        provider_messages.extend(
-            _ask_refusal_messages(current_usage.tool_calls, rundentext)
-        )
-        # Die Runde zaehlt mit. Der gemeinsame Zaehler weiter unten wird
-        # von diesem `continue` uebersprungen, und ohne diese Zeile
-        # haette ein Modell, das hartnaeckig nachfragt, eine
-        # endlose Schleife aus Abweisungen erzeugt — auf Kosten des
-        # Freigebers, dem jede Runde eine Anbieteranfrage berechnet wird.
-        if _runde_zaehlen(zustand, rundendeckel):
+        if append_messages:
+            provider_messages.extend(
+                _ask_refusal_messages(current_usage.tool_calls, rundentext)
+            )
+        if count_round and _runde_zaehlen(zustand, rundendeckel):
             return _FragenErgebnis(
                 signal="weiter", budget_erschoepft=True, letzte_runde=True
             )
@@ -124,16 +122,13 @@ def _fragen_behandeln(
         try:
             gestellte_frage = question_payload(frage.arguments)
         except AiActionValidationError as exc:
-            # Formfehler kostet die Runde, nicht den Lauf — siehe
-            # `_ask_formfehler_messages`. Der Rundenzaehler laeuft mit,
-            # sonst fragte ein hartnaeckig formfehlerhaftes Modell
-            # endlos auf Rechnung des Benutzers.
-            provider_messages.extend(
-                _ask_formfehler_messages(
-                    current_usage.tool_calls, str(exc), rundentext
+            if append_messages:
+                provider_messages.extend(
+                    _ask_formfehler_messages(
+                        current_usage.tool_calls, str(exc), rundentext
+                    )
                 )
-            )
-            if _runde_zaehlen(zustand, rundendeckel):
+            if count_round and _runde_zaehlen(zustand, rundendeckel):
                 return _FragenErgebnis(
                     signal="weiter", budget_erschoepft=True, letzte_runde=True
                 )
@@ -152,6 +147,8 @@ def _warten_behandeln(
     zustand: dict,
     rundentext: str,
     rundendeckel: int,
+    count_round: bool = True,
+    append_messages: bool = True,
 ) -> _WartenErgebnis | None:
     """Behandelt einen `wait_until`-Aufruf dieser Runde — nur in Worker-Laeufen.
 
@@ -183,17 +180,18 @@ def _warten_behandeln(
     if minuten is None or not WAIT_MIN_MINUTEN <= minuten <= WAIT_MAX_MINUTEN:
         # Nachsicht am Werkzeugrand: ein Formfehler kostet eine Runde, nie
         # den Lauf — dasselbe Muster wie `_ask_formfehler_messages`.
-        provider_messages.extend(_rundenfehler_nachrichten(
-            current_usage.tool_calls,
-            rundentext,
-            code="AI_WAIT_INVALID",
-            hinweis=(
-                "Der Lauf wurde nicht geparkt: `minuten` muss eine ganze Zahl "
-                f"zwischen {WAIT_MIN_MINUTEN} und {WAIT_MAX_MINUTEN} sein. "
-                "Rufe wait_until erneut auf oder arbeite ohne das Warten weiter."
-            ),
-        ))
-        if _runde_zaehlen(zustand, rundendeckel):
+        if append_messages:
+            provider_messages.extend(_rundenfehler_nachrichten(
+                current_usage.tool_calls,
+                rundentext,
+                code="AI_WAIT_INVALID",
+                hinweis=(
+                    "Der Lauf wurde nicht geparkt: `minuten` muss eine ganze Zahl "
+                    f"zwischen {WAIT_MIN_MINUTEN} und {WAIT_MAX_MINUTEN} sein. "
+                    "Rufe wait_until erneut auf oder arbeite ohne das Warten weiter."
+                ),
+            ))
+        if count_round and _runde_zaehlen(zustand, rundendeckel):
             return _WartenErgebnis(
                 signal="weiter", budget_erschoepft=True, letzte_runde=True
             )
@@ -230,10 +228,10 @@ def _warten_behandeln(
             "tool_call_id": call.id,
             "content": json.dumps(inhalt, ensure_ascii=True, separators=(",", ":")),
         })
-    provider_messages.extend(nachrichten)
-    # Gezaehlt wird auch hier; der Deckel entscheidet nur nichts mehr, weil das
-    # Segment gleich parkt und erst nach dem Wecken weiterzaehlt.
-    _runde_zaehlen(zustand, rundendeckel)
+    if append_messages:
+        provider_messages.extend(nachrichten)
+    if count_round:
+        _runde_zaehlen(zustand, rundendeckel)
     logger.info(
         "Worker parkt per wait_until run_id=%s minuten=%d grund=%s",
         run_id, minuten, redact_sensitive_text(grund)[:100],
@@ -337,6 +335,8 @@ def _desktop_behandeln(
     zustand: dict,
     rundentext: str,
     rundendeckel: int,
+    count_round: bool = True,
+    append_messages: bool = True,
 ) -> tuple[datetime | None, bool]:
     """Legt Auftraege fuer den Rechner des Benutzers an und parkt den Lauf.
 
@@ -414,37 +414,35 @@ def _desktop_behandeln(
         else desktop_absicht(_letzte_nutzerfrage(provider_messages))
     )
     if zustand.get("hat_anhaenge") and not absicht:
-        provider_messages.extend(_rundenfehler_nachrichten(
-            current_usage.tool_calls,
-            rundentext,
-            code="AI_ATTACHMENT_DESKTOP_BLOCKED",
-            hinweis=(
-                "Nicht an den Rechner uebergeben: Der Anhang liegt bereits "
-                "als Datei oder Bild in diesem Gespraech. Lies ihn aus dem "
-                "Gespraech, statt ihn auf dem Rechner zu oeffnen."
-            ),
-        ))
+        if append_messages:
+            provider_messages.extend(_rundenfehler_nachrichten(
+                current_usage.tool_calls,
+                rundentext,
+                code="AI_ATTACHMENT_DESKTOP_BLOCKED",
+                hinweis=(
+                    "Nicht an den Rechner uebergeben: Der Anhang liegt bereits "
+                    "als Datei oder Bild in diesem Gespraech. Lies ihn aus dem "
+                    "Gespraech, statt ihn auf dem Rechner zu oeffnen."
+                ),
+            ))
         logger.info(
             "Desktop-Auftrag bei Anhang-Turn abgewiesen run_id=%s werkzeuge=%s",
             run_id, ",".join(sorted({call.name for call in auftraege})),
         )
         return None, False
 
-    # Gezaehlt und geprueft in einem, **bevor** ein Auftrag entsteht: einer, den
-    # niemand mehr abholen darf, waere eine Zusage an den Rechner, die dieser
-    # Lauf nicht mehr einloesen kann. Die Runde zaehlt in beiden Faellen — sie
-    # hat den Anbieter dasselbe gekostet.
-    if _runde_zaehlen(zustand, rundendeckel):
-        provider_messages.extend(_rundenfehler_nachrichten(
-            current_usage.tool_calls,
-            rundentext,
-            code="AI_ROUND_BUDGET",
-            hinweis=(
-                "Nicht an den Rechner übergeben: die "
-                "Werkzeugrunden dieses Laufs sind aufgebraucht. "
-                "Antworte mit dem, was du hast."
-            ),
-        ))
+    if count_round and _runde_zaehlen(zustand, rundendeckel):
+        if append_messages:
+            provider_messages.extend(_rundenfehler_nachrichten(
+                current_usage.tool_calls,
+                rundentext,
+                code="AI_ROUND_BUDGET",
+                hinweis=(
+                    "Nicht an den Rechner übergeben: die "
+                    "Werkzeugrunden dieses Laufs sind aufgebraucht. "
+                    "Antworte mit dem, was du hast."
+                ),
+            ))
         logger.info(
             "Desktop-Runde ohne Budget run_id=%s werkzeuge=%s",
             run_id, ",".join(sorted({call.name for call in auftraege})),
@@ -526,7 +524,8 @@ def _desktop_behandeln(
             "tool_call_id": call.id,
             "content": json.dumps(inhalt, ensure_ascii=True, separators=(",", ":")),
         })
-    provider_messages.extend(nachrichten)
+    if append_messages:
+        provider_messages.extend(nachrichten)
     zustand["desktop"] = {"job_ids": job_ids}
     logger.info(
         "Lauf wartet auf den Rechner run_id=%s auftraege=%d werkzeuge=%s",

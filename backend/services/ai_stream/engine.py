@@ -1204,6 +1204,8 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         zustand=zustand,
                         rundentext="",
                         rundendeckel=rundendeckel,
+                        count_round=False,
+                        append_messages=False,
                     )
                     if fragen is not None:
                         if fragen.budget_erschoepft:
@@ -1224,6 +1226,8 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         zustand=zustand,
                         rundentext="",
                         rundendeckel=rundendeckel,
+                        count_round=False,
+                        append_messages=False,
                     )
                     if warten is not None:
                         if warten.budget_erschoepft:
@@ -1247,6 +1251,8 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         zustand=zustand,
                         rundentext="",
                         rundendeckel=rundendeckel,
+                        count_round=False,
+                        append_messages=False,
                     )
                     if desktop_budget:
                         budget_erschoepft = True

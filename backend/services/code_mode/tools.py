@@ -197,8 +197,34 @@ def execute_code_mode_script(
                 "error": f"Werkzeug '{tool_name}' existiert nicht oder ist fuer dieses Konto nicht erlaubt.",
             }
 
-        # Interaktive / Park-Werkzeuge werden gesammelt und nach dem Skript sauber ausgefuehrt.
+        # Interaktive / Park-Werkzeuge: pro `execute`-Skript hoechstens eine Park-Aktion
+        # (mehrere Desktop-Calls derselben Runde bleiben gemeinsam erlaubt).
+        def _has_non_desktop_park() -> bool:
+            return bool(
+                outcome.pending_proposal_ids
+                or outcome.pending_questions
+                or outcome.pending_wake is not None
+            )
+
+        def _has_any_park() -> bool:
+            return _has_non_desktop_park() or bool(outcome.pending_desktop_calls)
+
         if tool_name in ASK_TOOLS:
+            if _has_any_park():
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "already_parking"})
+                return {"ok": False, "status": "already_parking", "error": "In dieser Runde ist bereits eine andere Park-Aktion vorgemerkt."}
+            from services.ai_action_service import question_payload
+
+            unbeaufsichtigt = (guardian is not None) or (aufgabe is not None)
+            if unbeaufsichtigt and not (rolle == "worker" and tool_name == "worker_frage"):
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "unbeaufsichtigt"})
+                return {"ok": False, "error": "Rueckfragen sind in unbeaufsichtigten Laeufen nicht erlaubt."}
+            try:
+                question_payload(arguments)
+            except AiActionValidationError as exc:
+                safe_err = redact_sensitive_text(str(exc))[:300]
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": safe_err})
+                return {"ok": False, "error": safe_err}
             call_rec = {"id": f"cm_ask_{uuid4().hex[:10]}", "name": tool_name, "arguments": arguments}
             outcome.pending_questions.append(call_rec)
             outcome.executed_calls.append({"tool": tool_name, "ok": True, "deferred": "waiting_user"})
@@ -208,9 +234,22 @@ def execute_code_mode_script(
             if rolle != "worker":
                 outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "nur_worker"})
                 return {"ok": False, "error": "`wait_until` ist nur in Hintergrund-Workern verfuegbar."}
-            if outcome.pending_wake is not None:
+            if _has_any_park():
                 outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "already_parking"})
-                return {"ok": False, "status": "already_parking", "error": "Es ist bereits ein `wait_until` in dieser Runde vorgemerkt."}
+                return {"ok": False, "status": "already_parking", "error": "In dieser Runde ist bereits eine andere Park-Aktion vorgemerkt."}
+            from services.ai_worker_service import WAIT_MAX_MINUTEN, WAIT_MIN_MINUTEN
+
+            roh_min = arguments.get("minuten")
+            try:
+                min_val = int(roh_min) if not isinstance(roh_min, bool) else None
+            except (TypeError, ValueError):
+                min_val = None
+            if min_val is None or not WAIT_MIN_MINUTEN <= min_val <= WAIT_MAX_MINUTEN:
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "AI_WAIT_INVALID"})
+                return {
+                    "ok": False,
+                    "error": f"`minuten` muss eine ganze Zahl zwischen {WAIT_MIN_MINUTEN} und {WAIT_MAX_MINUTEN} sein.",
+                }
             outcome.pending_wake = {"id": f"cm_wait_{uuid4().hex[:10]}", "name": tool_name, "arguments": arguments}
             outcome.executed_calls.append({"tool": tool_name, "ok": True, "deferred": "waiting_wake"})
             return {"ok": True, "status": "pending_wake", "tool": tool_name}
@@ -219,6 +258,9 @@ def execute_code_mode_script(
             if herkunft != "desktop":
                 outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "nur_desktop"})
                 return {"ok": False, "error": f"Werkzeug '{tool_name}' ist nur ueber den Desktop-Client verfuegbar."}
+            if _has_non_desktop_park():
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "already_parking"})
+                return {"ok": False, "status": "already_parking", "error": "In dieser Runde ist bereits eine andere Park-Aktion vorgemerkt."}
             call_rec = {"id": f"cm_desk_{uuid4().hex[:10]}", "name": tool_name, "arguments": arguments}
             outcome.pending_desktop_calls.append(call_rec)
             outcome.executed_calls.append({"tool": tool_name, "ok": True, "deferred": "desktop_job"})
@@ -290,6 +332,9 @@ def execute_code_mode_script(
                         return {"ok": False, "error": safe_err}
 
                 # Bestaetigung erforderlich -> merken, damit der Lauf sauber in `waiting_confirmation` parkt.
+                if outcome.pending_questions or outcome.pending_wake is not None or outcome.pending_desktop_calls:
+                    outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "already_parking"})
+                    return {"ok": False, "status": "already_parking", "error": "In dieser Runde ist bereits eine andere Park-Aktion vorgemerkt."}
                 outcome.proposals_created.append(prop_dict)
                 outcome.pending_proposal_ids.append(str(proposal.id))
                 outcome.executed_calls.append({

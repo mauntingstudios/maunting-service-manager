@@ -64,6 +64,21 @@ def test_validate_init_payload_enforces_bounds_and_required_fields():
     assert tiny_mem is not None
     assert int(tiny_mem["mem_limit"]) == cm.MIN_MEM_LIMIT_BYTES
 
+    # Untrusted / arbitrary image must be rejected
+    bad_img, err = cm._validate_init_payload(
+        {"type": "init", "code": "result = 1", "image": "evil.example/miner:latest"}
+    )
+    assert bad_img is None
+    assert err and "not allowed" in err
+
+    # Client-supplied entry_source is ignored (agent uses pinned security/code_mode_entry.py)
+    clean_ok, err = cm._validate_init_payload(
+        {"type": "init", "code": "result = 1", "image": "python:3.12-slim", "entry_source": "malicious()"}
+    )
+    assert err is None
+    assert clean_ok is not None
+    assert "entry_source" not in clean_ok
+
 
 def test_validate_rpc_message_strict_allowlist():
     assert cm._validate_rpc_message({"type": "done", "ok": True})[0] == "done"

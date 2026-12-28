@@ -82,6 +82,8 @@ class Settings(BaseSettings):
     # Container runtime & sandbox policies
     allowed_container_runtimes: str = "runc,runsc,kata,kata-qemu,kata-fc"
     default_untrusted_runtime: str = "runc"
+    coding_sandbox_python_image: str = "python:3.12-slim"
+    allowed_code_mode_images: str = "python:3.12-slim,python:3.13-slim"
     git_helper_image: str = "alpine/git:latest"
 
     # OS disk quota enforcement ("auto" | "prjquota" | "loopback" | "none")
