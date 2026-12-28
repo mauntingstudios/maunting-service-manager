@@ -60,13 +60,39 @@ def _sandbox_image() -> str:
 
 
 _RUNTIME_WARNED = False
+_DETECTED_RUNTIME: tuple[bool, str | None] = (False, None)
+_ISOLATED_RUNTIMES = ("runsc", "kata", "kata-qemu", "kata-fc")
+
+
+def _detect_preferred_runtime(client: Any) -> str | None:
+    """Erkennt automatisch isolierte Runtimes (`runsc`/gVisor, `kata`) im Docker-Daemon."""
+    global _DETECTED_RUNTIME
+    explicit = _sandbox_runtime()
+    if explicit and explicit != "runc":
+        return docker_service._validated_runtime(explicit)
+    if _DETECTED_RUNTIME[0]:
+        return _DETECTED_RUNTIME[1]
+    chosen: str | None = None
+    try:
+        info = client.info() if hasattr(client, "info") else {}
+        runtimes = info.get("Runtimes") if isinstance(info, dict) else None
+        if isinstance(runtimes, dict):
+            for candidate in _ISOLATED_RUNTIMES:
+                if candidate in runtimes:
+                    chosen = docker_service._validated_runtime(candidate)
+                    if chosen:
+                        break
+    except Exception as exc:
+        logger.debug("Docker-Runtime-Erkennung uebersprungen: %s", type(exc).__name__)
+    _DETECTED_RUNTIME = (True, chosen)
+    return chosen
 
 
 def _warn_if_shared_kernel_runtime(validated_rt: str | None) -> None:
     global _RUNTIME_WARNED
     if _RUNTIME_WARNED:
         return
-    if validated_rt not in {"runsc", "kata", "kata-qemu", "kata-fc"}:
+    if validated_rt not in _ISOLATED_RUNTIMES:
         _RUNTIME_WARNED = True
         logger.warning(
             "Code-Mode-Sandbox laeuft auf Runtime '%s' (geteilter Host-Kernel). "
@@ -165,7 +191,7 @@ def run_sandboxed_code(
         }
 
     image = _sandbox_image()
-    validated_rt = docker_service._validated_runtime(_sandbox_runtime())
+    validated_rt = _detect_preferred_runtime(client)
     _warn_if_shared_kernel_runtime(validated_rt)
     timeout = max(MIN_TIMEOUT_SECONDS, min(float(timeout_seconds or DEFAULT_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS))
     eff_mem = str(getattr(settings, "coding_sandbox_mem_limit", "256m") or "256m")

@@ -1478,6 +1478,16 @@ if [[ -d "$MSM_DIR/msm-agent" ]]; then
             echo "${MSM_DOCKER_USER}:${START_ID}:65536" >> "$f"
         fi
     done
+    if [[ -f "$MSM_DIR/backend/scripts/install-gvisor-runtime.sh" ]]; then
+        log "Pruefe gVisor (runsc) fuer isolierte Code-Mode-Sandboxes..."
+        set +e
+        bash "$MSM_DIR/backend/scripts/install-gvisor-runtime.sh" "$MSM_DOCKER_USER"
+        GVISOR_RC=$?
+        set -e
+        if [[ "$GVISOR_RC" -eq 10 ]]; then
+            DOCKER_RESTART_NEEDED=true
+        fi
+    fi
     MSM_DOCKER_UID=$(id -u "$MSM_DOCKER_USER")
     if [[ -d "$MSM_DIR/.local/share/docker" ]] && [[ ! -d "$MSM_DOCKER_HOME/.local/share/docker" ]]; then
         log "Migriere Rootless Docker nach $MSM_DOCKER_USER..."

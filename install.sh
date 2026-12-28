@@ -998,6 +998,16 @@ chmod -R u+rwX,g+rwX /opt/msm/blueprints
 MSM_DOCKER_HOST=""
 if $INSTALL_LOCAL_AGENT; then
     setup_rootless_docker
+    if [[ -f "${SCRIPT_DIR}/backend/scripts/install-gvisor-runtime.sh" ]]; then
+        log "Richte gVisor (runsc) fuer isolierte Code-Mode-Sandboxes ein..."
+        set +e
+        bash "${SCRIPT_DIR}/backend/scripts/install-gvisor-runtime.sh" "$MSM_DOCKER_USER"
+        GVISOR_RC=$?
+        set -e
+        if [[ "$GVISOR_RC" -eq 10 ]] && command -v systemctl >/dev/null 2>&1; then
+            su -s /bin/bash "$MSM_DOCKER_USER" -c "XDG_RUNTIME_DIR=/run/user/$(id -u "$MSM_DOCKER_USER") systemctl --user restart docker.service" || true
+        fi
+    fi
 fi
 
 # ═══════════════════════════════════════════════════════════════

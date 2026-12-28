@@ -225,3 +225,24 @@ def test_live_docker_sandbox_blocks_fd1_rpc_forgery() -> None:
     res = run_sandboxed_code(code=code, on_rpc=lambda m, p: None, timeout_seconds=15)
     assert res["ok"] is True, res
     assert res["result"] == {"real": True, "has_priv_attr": False}
+
+
+def test_runner_auto_detects_gvisor_runsc_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services.code_mode import runner
+
+    monkeypatch.setattr(runner, "_DETECTED_RUNTIME", (False, None))
+    monkeypatch.setattr(runner, "_sandbox_runtime", lambda: None)
+
+    class _FakeDocker:
+        def info(self):
+            return {"Runtimes": {"runc": {}, "runsc": {}}}
+
+    assert runner._detect_preferred_runtime(_FakeDocker()) == "runsc"
+
+    monkeypatch.setattr(runner, "_DETECTED_RUNTIME", (False, None))
+
+    class _FakeRuncOnly:
+        def info(self):
+            return {"Runtimes": {"runc": {}}}
+
+    assert runner._detect_preferred_runtime(_FakeRuncOnly()) is None
