@@ -68,7 +68,8 @@ def test_werkzeugliste_wird_begrenzt_und_liest_die_leseart() -> None:
 
     with _klient(handler) as client:
         liste = client.tools_list()
-    assert len(liste) == 8
+    assert len(liste) == 12
+    assert len(liste) <= sicherheit.MAX_WERKZEUGE_JE_SERVER
     assert liste[0]["nur_lesen"] is True
     assert liste[1]["nur_lesen"] is False
     assert len(liste[0]["beschreibung"]) == 2000

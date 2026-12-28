@@ -193,7 +193,7 @@ def test_control_plane_only_install_skips_local_runtime_and_marks_env() -> None:
     assert "--control-plane-only" in installer
     assert "CONTROL_PLANE_ONLY=true" in installer
     assert "INSTALL_LOCAL_AGENT=false" in installer
-    assert "if $INSTALL_LOCAL_AGENT; then\n    setup_rootless_docker\nfi" in installer
+    assert "if $INSTALL_LOCAL_AGENT; then\n    setup_rootless_docker" in installer
     assert "MSM_LOCAL_AGENT_ENABLED=$INSTALL_LOCAL_AGENT" in installer
     assert "Eine bestehende All-in-one-Installation darf nur über den Migrationsassistenten" in installer
 

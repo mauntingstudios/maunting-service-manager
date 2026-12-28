@@ -161,6 +161,8 @@ def test_a_tool_call_becomes_its_own_position() -> None:
                                            "text": "Ich sehe nach."}]},
         {"type": "function_call", "call_id": "call_abc",
          "name": "read_server_status", "arguments": '{"server_id":1}'},
+        {"type": "function_call_output", "call_id": "call_abc",
+         "output": '{"ok":false,"error":"Tool-Aufruf abgebrochen oder ohne Ergebnis."}'},
     ]
 
 
@@ -171,8 +173,12 @@ def test_an_assistant_without_text_yields_only_the_call() -> None:
         "tool_calls": [{"id": "c1", "type": "function",
                         "function": {"name": "t", "arguments": "{}"}}],
     }])
-    assert eingabe == [{"type": "function_call", "call_id": "c1",
-                        "name": "t", "arguments": "{}"}]
+    assert eingabe == [
+        {"type": "function_call", "call_id": "c1",
+         "name": "t", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1",
+         "output": '{"ok":false,"error":"Tool-Aufruf abgebrochen oder ohne Ergebnis."}'},
+    ]
 
 
 def test_a_tool_result_becomes_function_call_output() -> None:
