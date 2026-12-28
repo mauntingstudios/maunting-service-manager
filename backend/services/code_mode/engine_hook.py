@@ -102,27 +102,29 @@ def build_code_mode_segment(
     return list(CODE_MODE_TOOL_DEFS), entries, block
 
 
-def _persist_tool_result(
+def _persist_tool_results(
     *,
     conversation_id: str,
     run_id: str | None,
-    tool_name: str,
-    payload: dict[str, Any],
+    entries: list[tuple[str, dict[str, Any]]],
 ) -> None:
-    """Speichert einen kompakten, geschwaerzten `AiToolResult`-Eintrag fuer Audit und Verlauf."""
+    """Speichert kompakte, geschwaerzte `AiToolResult`-Eintraege in einer DB-Transaktion."""
+    if not entries:
+        return
     try:
-        safe_name = str(tool_name or "code_mode")[:64]
-        safe_json = redact_sensitive_text(json.dumps(payload, ensure_ascii=False, default=str))[:16_000]
         with SessionLocal() as db:
-            db.add(
-                AiToolResult(
-                    id=str(uuid4()),
-                    conversation_id=conversation_id,
-                    run_id=run_id,
-                    tool_name=safe_name,
-                    result_json=safe_json,
+            for tool_name, payload in entries:
+                safe_name = str(tool_name or "code_mode")[:64]
+                safe_json = redact_sensitive_text(json.dumps(payload, ensure_ascii=False, default=str))[:16_000]
+                db.add(
+                    AiToolResult(
+                        id=str(uuid4()),
+                        conversation_id=conversation_id,
+                        run_id=run_id,
+                        tool_name=safe_name,
+                        result_json=safe_json,
+                    )
                 )
-            )
             db.commit()
     except Exception as exc:
         logger.debug("AiToolResult-Persistierung im Code Mode uebersprungen: %s", type(exc).__name__)
@@ -168,11 +170,11 @@ async def execute_code_mode_round(
         if name == "search":
             payload = await asyncio.to_thread(execute_code_mode_search, catalog, args)
             ok = bool(payload.get("ok"))
-            _persist_tool_result(
+            await asyncio.to_thread(
+                _persist_tool_results,
                 conversation_id=conversation_id,
                 run_id=run_id,
-                tool_name="search",
-                payload={"ok": ok, "query": args.get("query"), "total": payload.get("total", 0)},
+                entries=[("search", {"ok": ok, "query": args.get("query"), "total": payload.get("total", 0)})],
             )
             ai_run_broker.veroeffentlichen(
                 run_id,
@@ -185,14 +187,7 @@ async def execute_code_mode_round(
                     "result": payload,
                 },
             )
-            provider_messages.append({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": json.dumps(payload, ensure_ascii=False),
-            })
-            continue
-
-        if name == "execute":
+        elif name == "execute":
             code = str(args.get("code") or "")
             outcome = await asyncio.to_thread(
                 execute_code_mode_script,
@@ -206,7 +201,6 @@ async def execute_code_mode_round(
                 rolle=rolle,
                 familie=familie_aus_zustand(zustand),
                 safe_search=safe_search_aus_zustand(zustand),
-                docs_kontext=zustand.get("docs") if isinstance(zustand, dict) else None,
                 guardian=guardian,
                 aufgabe=aufgabe,
                 timeout_seconds=timeout_s,
@@ -234,7 +228,7 @@ async def execute_code_mode_round(
                 for c in outcome.executed_calls
                 for sig in (c.get("injection_signals") or [])
             ]
-            payload: dict[str, Any] = {
+            payload = {
                 "untrusted": True,
                 "tool": "execute",
                 "ok": outcome.ok,
@@ -249,22 +243,23 @@ async def execute_code_mode_round(
             if outcome.pending_proposal_ids:
                 payload["pending_confirmation_ids"] = outcome.pending_proposal_ids
 
-            for sub in outcome.executed_calls:
-                _persist_tool_result(
-                    conversation_id=conversation_id,
-                    run_id=run_id,
-                    tool_name=str(sub.get("tool") or "execute_subcall"),
-                    payload=sub,
-                )
-            _persist_tool_result(
-                conversation_id=conversation_id,
-                run_id=run_id,
-                tool_name="execute",
-                payload={
+            audit_entries: list[tuple[str, dict[str, Any]]] = [
+                (str(sub.get("tool") or "execute_subcall"), sub)
+                for sub in outcome.executed_calls
+            ]
+            audit_entries.append((
+                "execute",
+                {
                     "ok": outcome.ok,
                     "calls_made": len(outcome.executed_calls),
                     "pending_confirmation_ids": outcome.pending_proposal_ids,
                 },
+            ))
+            await asyncio.to_thread(
+                _persist_tool_results,
+                conversation_id=conversation_id,
+                run_id=run_id,
+                entries=audit_entries,
             )
             ai_run_broker.veroeffentlichen(
                 run_id,
@@ -277,24 +272,19 @@ async def execute_code_mode_round(
                     "calls_made": len(outcome.executed_calls),
                 },
             )
-            provider_messages.append({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": json.dumps(payload, ensure_ascii=False),
-            })
-            continue
+        else:
+            payload = {
+                "ok": False,
+                "error": (
+                    f"Direktaufruf '{name}' ist im Code Mode nicht aktiv. "
+                    "Nutze `search` zum Finden und `execute` mit `tools.call(...)`."
+                ),
+            }
 
-        err_payload = {
-            "ok": False,
-            "error": (
-                f"Direktaufruf '{name}' ist im Code Mode nicht aktiv. "
-                "Nutze `search` zum Finden und `execute` mit `tools.call(...)`."
-            ),
-        }
         provider_messages.append({
             "role": "tool",
             "tool_call_id": call_id,
-            "content": json.dumps(err_payload, ensure_ascii=False),
+            "content": json.dumps(payload, ensure_ascii=False),
         })
 
     if all_pending_proposals:

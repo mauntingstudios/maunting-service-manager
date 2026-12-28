@@ -6,12 +6,14 @@ Isolation.
 
 Security invariants:
 - Auth enforced by `BearerAuthMiddleware` on WS upgrade (close code 4401).
+  Note: `MSM_AGENT_TOKEN` is the trusted panel control-plane boundary.
 - `network_mode="none"`, `read_only=True`, no host volumes, non-root `65534:65534`.
 - `cap_drop=["ALL"]`, `privileged=False`, `no-new-privileges`, seccomp (`allow_userns=False`).
 - Code passed as first NDJSON frame on `stdin` (no `ARG_MAX` / `E2BIG`).
 - Strict RPC allowlist: only `tool.search` and `tool.call`.
 - Auto-detects isolated runtimes (`runsc` / gVisor, `kata`, `kata-qemu`, `kata-fc`).
 - Container is killed and removed on every exit path (done, timeout, disconnect, error).
+- Keep protocol constants/helpers in sync with `backend/services/code_mode/runner.py`.
 """
 
 from __future__ import annotations
@@ -20,30 +22,34 @@ import asyncio
 import json
 import logging
 import re
+import socket
 import struct
 import threading
 import time
 from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, WebSocket
 
 from security.seccomp import container_security_options
 from services import docker_service
-from services.docker_service import DockerUnavailableError, HardeningError
+from services.docker_service import DockerUnavailableError, HardeningError, ImageNotFound
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/containers", tags=["code-mode"])
 
 MAX_RPC_FRAME_BYTES = 256 * 1024
+MAX_INIT_FRAME_BYTES = 512 * 1024
 MAX_CODE_BYTES = 128 * 1024
 MAX_ENTRY_SOURCE_BYTES = 64 * 1024
 MAX_OUTPUT_CHARS = 32_000
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MIN_TIMEOUT_SECONDS = 2.0
 MAX_TIMEOUT_SECONDS = 120.0
+MIN_MEM_LIMIT_BYTES = 32 * 1024 * 1024
+MAX_MEM_LIMIT_BYTES = 1024 * 1024 * 1024
 ALLOWED_RPC_METHODS = frozenset({"tool.search", "tool.call"})
-_MEM_LIMIT_RE = re.compile(r"^[1-9][0-9]*[kmgKMG]?$")
+_MEM_LIMIT_RE = re.compile(r"^([1-9][0-9]*)([kmgKMG]?)$")
 _ISOLATED_RUNTIMES = ("runsc", "kata", "kata-qemu", "kata-fc")
 
 _SANDBOX_TMPFS = {"/tmp": "rw,noexec,nosuid,nodev,size=64m,mode=1777"}
@@ -55,8 +61,19 @@ _SANDBOX_ENV = {
     "LC_ALL": "C.UTF-8",
 }
 
+_RUNTIME_LOCK = threading.Lock()
 _DETECTED_RUNTIME: tuple[bool, str | None] = (False, None)
 _RUNTIME_WARNED = False
+
+
+def _timeout_result(timeout: float) -> dict[str, Any]:
+    return {
+        "type": "done",
+        "ok": False,
+        "result": None,
+        "stdout": "",
+        "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
+    }
 
 
 def _detect_preferred_runtime(client: Any, requested: str | None = None) -> str | None:
@@ -65,35 +82,43 @@ def _detect_preferred_runtime(client: Any, requested: str | None = None) -> str 
     explicit = (requested or "").strip()
     if explicit and explicit != "runc":
         return docker_service._validated_runtime(explicit)
-    if _DETECTED_RUNTIME[0]:
-        return _DETECTED_RUNTIME[1]
+    with _RUNTIME_LOCK:
+        if _DETECTED_RUNTIME[0]:
+            return _DETECTED_RUNTIME[1]
     chosen: str | None = None
+    succeeded = False
     try:
         info = client.info() if hasattr(client, "info") else {}
-        runtimes = info.get("Runtimes") if isinstance(info, dict) else None
-        if isinstance(runtimes, dict):
-            for candidate in _ISOLATED_RUNTIMES:
-                if candidate in runtimes:
-                    chosen = docker_service._validated_runtime(candidate)
-                    if chosen:
-                        break
+        if isinstance(info, dict):
+            succeeded = True
+            runtimes = info.get("Runtimes")
+            if isinstance(runtimes, dict):
+                for candidate in _ISOLATED_RUNTIMES:
+                    if candidate in runtimes:
+                        chosen = docker_service._validated_runtime(candidate)
+                        if chosen:
+                            break
     except Exception as exc:
         logger.debug("Agent Docker runtime detection skipped: %s", type(exc).__name__)
-    _DETECTED_RUNTIME = (True, chosen)
+    if succeeded:
+        with _RUNTIME_LOCK:
+            _DETECTED_RUNTIME = (True, chosen)
     return chosen
 
 
 def _warn_if_shared_kernel_runtime(validated_rt: str | None) -> None:
     global _RUNTIME_WARNED
-    if _RUNTIME_WARNED:
+    if validated_rt in _ISOLATED_RUNTIMES:
         return
-    if validated_rt not in _ISOLATED_RUNTIMES:
+    with _RUNTIME_LOCK:
+        if _RUNTIME_WARNED:
+            return
         _RUNTIME_WARNED = True
-        logger.warning(
-            "Code-Mode-Sandbox (msm-agent) runs on runtime '%s' (shared host kernel). "
-            "Install 'runsc' (gVisor) or 'kata' for multi-tenant isolation.",
-            validated_rt or "runc",
-        )
+    logger.warning(
+        "Code-Mode-Sandbox (msm-agent) runs on runtime '%s' (shared host kernel). "
+        "Install 'runsc' (gVisor) or 'kata' for multi-tenant isolation.",
+        validated_rt or "runc",
+    )
 
 
 def _raw_socket(attached: Any) -> Any:
@@ -102,11 +127,13 @@ def _raw_socket(attached: Any) -> Any:
     return attached
 
 
-def _write_line(sock: Any, payload: dict[str, Any]) -> None:
+def _write_line(sock: Any, payload: dict[str, Any], *, max_bytes: int = MAX_RPC_FRAME_BYTES) -> None:
     raw = (
         json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     ).encode("utf-8")
-    if len(raw) > MAX_RPC_FRAME_BYTES:
+    if len(raw) > max_bytes:
+        if payload.get("type") == "init":
+            raise ValueError("Init frame exceeds maximum size")
         err_payload = {"id": payload.get("id"), "error": "RPC response exceeds frame limit"}
         raw = (json.dumps(err_payload, ensure_ascii=False) + "\n").encode("utf-8")
     sock.sendall(raw)
@@ -149,6 +176,18 @@ def _validate_rpc_message(msg: Any) -> tuple[str | None, Any, str | None, dict[s
     return "rpc", req_id, method, params
 
 
+def _parse_and_clamp_mem_limit(raw: str) -> tuple[str | None, str | None]:
+    match = _MEM_LIMIT_RE.match(raw)
+    if not match:
+        return None, "invalid mem_limit"
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    mult = {"": 1, "k": 1024, "m": 1024 * 1024, "g": 1024 * 1024 * 1024}[unit]
+    total_bytes = amount * mult
+    clamped = min(max(MIN_MEM_LIMIT_BYTES, total_bytes), MAX_MEM_LIMIT_BYTES)
+    return str(clamped), None
+
+
 def _validate_init_payload(payload: Any) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(payload, dict) or payload.get("type") != "init":
         return None, "Expected init frame"
@@ -171,9 +210,10 @@ def _validate_init_payload(payload: Any) -> tuple[dict[str, Any] | None, str | N
         timeout = DEFAULT_TIMEOUT_SECONDS
     timeout = max(MIN_TIMEOUT_SECONDS, min(timeout, MAX_TIMEOUT_SECONDS))
 
-    mem_limit = str(payload.get("mem_limit") or "256m").strip()
-    if not _MEM_LIMIT_RE.match(mem_limit):
-        return None, "invalid mem_limit"
+    mem_limit_raw = str(payload.get("mem_limit") or "256m").strip()
+    mem_limit, mem_err = _parse_and_clamp_mem_limit(mem_limit_raw)
+    if mem_err or mem_limit is None:
+        return None, mem_err or "invalid mem_limit"
 
     try:
         pids_limit = int(payload.get("pids_limit", 64))
@@ -206,7 +246,7 @@ def _ensure_image(client: Any, image: str) -> None:
     if hasattr(client, "images") and hasattr(client.images, "get") and hasattr(client.images, "pull"):
         try:
             client.images.get(image)
-        except Exception:
+        except ImageNotFound:
             client.images.pull(image)
 
 
@@ -247,6 +287,22 @@ def _run_container_session(
     timeout = float(params["timeout_seconds"])
     eff_mem = params["mem_limit"]
 
+    # Image pull runs OUTSIDE _EPHEMERAL_CONCURRENCY_LIMIT so slow pulls don't starve slots.
+    if cancel_event.is_set():
+        return {"type": "done", "ok": False, "result": None, "stdout": "", "error": "Abgebrochen."}
+    try:
+        _ensure_image(client, params["image"])
+    except Exception as exc:
+        logger.warning("Code-Mode-Sandbox image unavailable: %s", type(exc).__name__)
+        return {
+            "type": "done",
+            "ok": False,
+            "result": None,
+            "stdout": "",
+            "error": "Code-Mode-Sandbox-Image nicht verfuegbar.",
+            "sandbox_unavailable": True,
+        }
+
     kwargs: dict[str, Any] = {
         "image": params["image"],
         "command": ["python3", "-u", "-c", params["entry_source"]],
@@ -280,82 +336,93 @@ def _run_container_session(
     deadline = time.monotonic() + timeout
     timed_out = threading.Event()
     cleanup_lock = threading.Lock()
-    cleaned_up = False
     kill_timer: threading.Timer | None = None
     stdout_buf = bytearray()
     stderr_buf = bytearray()
     done_payload: dict[str, Any] | None = None
 
     def _cleanup() -> None:
-        nonlocal cleaned_up
+        nonlocal attached, container, sock
         with cleanup_lock:
-            if cleaned_up:
-                return
-            cleaned_up = True
-            if attached is not None:
-                try:
-                    attached.close()
-                except Exception:
-                    pass
-            if container is not None:
-                try:
-                    container.kill()
-                except Exception:
-                    pass
-                try:
-                    container.remove(force=True)
-                except Exception:
-                    pass
+            local_sock = sock
+            local_attached = attached
+            local_container = container
+            sock = None
+            attached = None
+            container = None
+        if local_sock is not None:
+            try:
+                local_sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if local_attached is not None:
+            try:
+                local_attached.close()
+            except Exception:
+                pass
+        if local_container is not None:
+            try:
+                local_container.kill()
+            except Exception:
+                pass
+            try:
+                local_container.remove(force=True)
+            except Exception:
+                pass
 
     def _on_timeout() -> None:
         timed_out.set()
         _cleanup()
 
     def _wait_for_cancel() -> None:
-        while not cancel_event.is_set() and not cleaned_up:
-            cancel_event.wait(0.1)
-        if cancel_event.is_set():
-            _cleanup()
+        cancel_event.wait()
+        _cleanup()
 
     cancel_watcher = threading.Thread(target=_wait_for_cancel, daemon=True)
     cancel_watcher.start()
 
     with docker_service._EPHEMERAL_CONCURRENCY_LIMIT:
         try:
-            _ensure_image(client, params["image"])
-            container = client.containers.create(**kwargs)
-            attached = container.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
-            sock = _raw_socket(attached)
+            if cancel_event.is_set():
+                return {"type": "done", "ok": False, "result": None, "stdout": "", "error": "Abgebrochen."}
+            created = client.containers.create(**kwargs)
+            with cleanup_lock:
+                container = created
+            if cancel_event.is_set():
+                return {"type": "done", "ok": False, "result": None, "stdout": "", "error": "Abgebrochen."}
+            att = created.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
+            with cleanup_lock:
+                attached = att
+                sock = _raw_socket(att)
+                active_sock = sock
+            if cancel_event.is_set():
+                return {"type": "done", "ok": False, "result": None, "stdout": "", "error": "Abgebrochen."}
+
             kill_timer = threading.Timer(timeout, _on_timeout)
             kill_timer.daemon = True
             kill_timer.start()
-            container.start()
+            created.start()
 
-            _write_line(sock, {"type": "init", "code": params["code"]})
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return _timeout_result(timeout)
+            try:
+                active_sock.settimeout(remaining)
+            except Exception:
+                pass
+            _write_line(active_sock, {"type": "init", "code": params["code"]}, max_bytes=MAX_INIT_FRAME_BYTES)
 
             while not cancel_event.is_set():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or timed_out.is_set():
-                    return {
-                        "type": "done",
-                        "ok": False,
-                        "result": None,
-                        "stdout": "",
-                        "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-                    }
+                    return _timeout_result(timeout)
                 try:
-                    sock.settimeout(remaining)
+                    active_sock.settimeout(remaining)
                 except Exception:
                     pass
-                header = _read_exact(sock, 8)
+                header = _read_exact(active_sock, 8)
                 if timed_out.is_set():
-                    return {
-                        "type": "done",
-                        "ok": False,
-                        "result": None,
-                        "stdout": "",
-                        "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-                    }
+                    return _timeout_result(timeout)
                 if len(header) < 8:
                     break
                 stream_type, length = struct.unpack(">BxxxI", header)
@@ -367,7 +434,7 @@ def _run_container_session(
                         "stdout": "",
                         "error": "Sandbox-Ausgabe ueberschreitet Frame-Limit.",
                     }
-                data = _read_exact(sock, length)
+                data = _read_exact(active_sock, length)
                 if len(data) < length:
                     break
 
@@ -404,7 +471,7 @@ def _run_container_session(
                         }
                     try:
                         msg = json.loads(raw_line.decode("utf-8", errors="replace"))
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, RecursionError):
                         continue
 
                     kind, req_id, method, rpc_params = _validate_rpc_message(msg)
@@ -412,21 +479,15 @@ def _run_container_session(
                         done_payload = msg
                         break
                     if kind == "invalid_method":
-                        _write_line(sock, {"id": req_id, "error": f"Nicht erlaubte RPC-Methode: {method}"})
+                        _write_line(active_sock, {"id": req_id, "error": f"Nicht erlaubte RPC-Methode: {method}"})
                         continue
                     if kind == "invalid_params":
-                        _write_line(sock, {"id": req_id, "error": f"Ungueltige RPC-Parameter fuer: {method}"})
+                        _write_line(active_sock, {"id": req_id, "error": f"Ungueltige RPC-Parameter fuer: {method}"})
                         continue
                     if kind == "rpc" and req_id is not None and method is not None and rpc_params is not None:
                         rem = deadline - time.monotonic()
                         if rem <= 0 or timed_out.is_set() or cancel_event.is_set():
-                            return {
-                                "type": "done",
-                                "ok": False,
-                                "result": None,
-                                "stdout": "",
-                                "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-                            }
+                            return _timeout_result(timeout)
                         fut_send = asyncio.run_coroutine_threadsafe(
                             send_json_fn({"type": "rpc", "id": req_id, "method": method, "params": rpc_params}),
                             loop,
@@ -442,9 +503,9 @@ def _run_container_session(
                                 "error": "RPC-Kanal vom Panel geschlossen.",
                             }
                         if "error" in resp and resp["error"] is not None:
-                            _write_line(sock, {"id": req_id, "error": str(resp["error"])[:500]})
+                            _write_line(active_sock, {"id": req_id, "error": str(resp["error"])[:500]})
                         else:
-                            _write_line(sock, {"id": req_id, "result": resp.get("result")})
+                            _write_line(active_sock, {"id": req_id, "result": resp.get("result")})
 
                 if done_payload is not None:
                     break
@@ -471,22 +532,10 @@ def _run_container_session(
                 "error": (stderr_text or "Code-Mode-Sandbox ohne Ergebnis beendet.")[:4000],
             }
         except TimeoutError:
-            return {
-                "type": "done",
-                "ok": False,
-                "result": None,
-                "stdout": "",
-                "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-            }
+            return _timeout_result(timeout)
         except Exception as exc:
             if timed_out.is_set():
-                return {
-                    "type": "done",
-                    "ok": False,
-                    "result": None,
-                    "stdout": "",
-                    "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-                }
+                return _timeout_result(timeout)
             logger.warning("Code-Mode-Sandbox error in msm-agent: %s", type(exc).__name__)
             return {
                 "type": "done",
@@ -498,7 +547,9 @@ def _run_container_session(
         finally:
             if kill_timer is not None:
                 kill_timer.cancel()
+            cancel_event.set()
             _cleanup()
+            cancel_watcher.join(timeout=1.0)
 
 
 @router.websocket("/code-mode/ws")
@@ -508,25 +559,37 @@ async def code_mode_ws(websocket: WebSocket) -> None:
     try:
         init_raw = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
     except Exception:
-        await websocket.close(code=1008)
+        try:
+            await websocket.close(code=1008)
+        except Exception:
+            pass
         return
 
-    if len(init_raw.encode("utf-8")) > MAX_RPC_FRAME_BYTES:
-        await websocket.send_json({"type": "done", "ok": False, "result": None, "stdout": "", "error": "Init frame exceeds limit"})
-        await websocket.close(code=1009)
+    if len(init_raw.encode("utf-8")) > MAX_INIT_FRAME_BYTES:
+        try:
+            await websocket.send_json({"type": "done", "ok": False, "result": None, "stdout": "", "error": "Init frame exceeds limit"})
+            await websocket.close(code=1009)
+        except Exception:
+            pass
         return
 
     try:
         init_payload = json.loads(init_raw)
-    except json.JSONDecodeError:
-        await websocket.send_json({"type": "done", "ok": False, "result": None, "stdout": "", "error": "Invalid init JSON"})
-        await websocket.close(code=1008)
+    except (json.JSONDecodeError, RecursionError):
+        try:
+            await websocket.send_json({"type": "done", "ok": False, "result": None, "stdout": "", "error": "Invalid init JSON"})
+            await websocket.close(code=1008)
+        except Exception:
+            pass
         return
 
     params, err = _validate_init_payload(init_payload)
     if err or params is None:
-        await websocket.send_json({"type": "done", "ok": False, "result": None, "stdout": "", "error": err or "Invalid init"})
-        await websocket.close(code=1008)
+        try:
+            await websocket.send_json({"type": "done", "ok": False, "result": None, "stdout": "", "error": err or "Invalid init"})
+            await websocket.close(code=1008)
+        except Exception:
+            pass
         return
 
     loop = asyncio.get_running_loop()
@@ -539,10 +602,11 @@ async def code_mode_ws(websocket: WebSocket) -> None:
             rem = deadline - time.monotonic()
             if rem <= 0:
                 return None
+            fut = asyncio.run_coroutine_threadsafe(resp_queue.get(), loop)
             try:
-                fut = asyncio.run_coroutine_threadsafe(resp_queue.get(), loop)
                 item = fut.result(timeout=rem)
             except Exception:
+                fut.cancel()
                 return None
             if item is None:
                 return None
@@ -555,17 +619,16 @@ async def code_mode_ws(websocket: WebSocket) -> None:
             while True:
                 text = await websocket.receive_text()
                 if len(text.encode("utf-8")) > MAX_RPC_FRAME_BYTES:
-                    continue
+                    logger.debug("Code-Mode WS dropped oversized RPC response frame")
+                    break
                 try:
                     msg = json.loads(text)
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, RecursionError):
                     continue
                 if isinstance(msg, dict) and msg.get("type") == "rpc_response":
                     await resp_queue.put(msg)
-        except WebSocketDisconnect:
-            pass
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Code-Mode WS reader ended: %s", type(exc).__name__)
         finally:
             cancel_event.set()
             await resp_queue.put(None)
@@ -580,11 +643,10 @@ async def code_mode_ws(websocket: WebSocket) -> None:
             recv_rpc_response_fn=_recv_rpc_response,
             cancel_event=cancel_event,
         )
-        if not cancel_event.is_set():
-            try:
-                await websocket.send_json(result)
-            except Exception:
-                pass
+        try:
+            await websocket.send_json(result)
+        except Exception:
+            pass
     finally:
         cancel_event.set()
         reader_task.cancel()

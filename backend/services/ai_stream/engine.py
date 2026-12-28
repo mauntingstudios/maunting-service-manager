@@ -247,9 +247,9 @@ async def _segment_katalog_und_modell_vorbereiten(
     from services.code_mode.engine_hook import build_code_mode_segment, is_code_mode_active
 
     code_mode_index: str | None = None
-    code_mode_aktiv = is_code_mode_active(zustand)
+    code_mode_aktiv = is_code_mode_active(zustand) and user_id is not None
     zustand["tool_mode"] = "code_mode" if code_mode_aktiv else "legacy"
-    if code_mode_aktiv and user_id is not None:
+    if code_mode_aktiv:
         tools, cm_entries, code_mode_index = build_code_mode_segment(
             user_id=user_id,
             vorbereitung=vorbereitung,
@@ -1205,9 +1205,14 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         rundentext="",
                         rundendeckel=rundendeckel,
                     )
-                    if fragen is not None and fragen.signal == "frage":
-                        gestellte_frage = fragen.frage
-                        break
+                    if fragen is not None:
+                        if fragen.budget_erschoepft:
+                            budget_erschoepft = True
+                        if fragen.letzte_runde:
+                            letzte_runde = True
+                        if fragen.signal == "frage":
+                            gestellte_frage = fragen.frage
+                            break
                 if cm_res.pending_wake is not None:
                     w_usage = StreamUsage()
                     w_usage.tool_calls = [type("_CmCall", (), cm_res.pending_wake)()]
@@ -1220,15 +1225,20 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         rundentext="",
                         rundendeckel=rundendeckel,
                     )
-                    if warten is not None and warten.signal == "parken":
-                        wecker = warten.wake_at
-                        break
+                    if warten is not None:
+                        if warten.budget_erschoepft:
+                            budget_erschoepft = True
+                        if warten.letzte_runde:
+                            letzte_runde = True
+                        if warten.signal == "parken":
+                            wecker = warten.wake_at
+                            break
                 if cm_res.pending_desktop_calls:
                     d_usage = StreamUsage()
                     d_usage.tool_calls = [
                         type("_CmCall", (), d)() for d in cm_res.pending_desktop_calls
                     ]
-                    desktop_frist, _ = ai_stream._desktop_behandeln(
+                    desktop_frist, desktop_budget = ai_stream._desktop_behandeln(
                         current_usage=d_usage,
                         run_id=run_id,
                         user_id=user_id,
@@ -1238,6 +1248,9 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         rundentext="",
                         rundendeckel=rundendeckel,
                     )
+                    if desktop_budget:
+                        budget_erschoepft = True
+                        letzte_runde = True
                     if desktop_frist is not None:
                         wecker = desktop_frist
                         parkgrund = "desktop_jobs"

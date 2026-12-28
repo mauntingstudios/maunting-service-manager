@@ -62,8 +62,13 @@ fi
 RUNSC_PATH="$(command -v runsc)"
 
 # 2. Rootless daemon.json aktualisieren (nur wenn `runsc` noch nicht eingetragen ist).
-DAEMON_JSON="${MSM_DOCKER_HOME}/.config/docker/daemon.json"
-mkdir -p "$(dirname "$DAEMON_JSON")"
+DAEMON_DIR="${MSM_DOCKER_HOME}/.config/docker"
+DAEMON_JSON="${DAEMON_DIR}/daemon.json"
+if [[ -L "$DAEMON_DIR" || -L "$DAEMON_JSON" ]]; then
+    echo "gVisor: Symlink unter $DAEMON_JSON abgelehnt (Sicherheitsschutz)." >&2
+    exit 1
+fi
+mkdir -p "$DAEMON_DIR"
 CHANGED="$(python3 - "$DAEMON_JSON" "$RUNSC_PATH" <<'PYEOF'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])

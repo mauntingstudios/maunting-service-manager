@@ -50,6 +50,20 @@ def test_validate_init_payload_enforces_bounds_and_required_fields():
     assert bad_mem is None
     assert err
 
+    huge_mem, err = cm._validate_init_payload(
+        {"type": "init", "entry_source": "print(1)", "code": "result = 1", "mem_limit": "99999g"}
+    )
+    assert err is None
+    assert huge_mem is not None
+    assert int(huge_mem["mem_limit"]) == cm.MAX_MEM_LIMIT_BYTES
+
+    tiny_mem, err = cm._validate_init_payload(
+        {"type": "init", "entry_source": "print(1)", "code": "result = 1", "mem_limit": "1m"}
+    )
+    assert err is None
+    assert tiny_mem is not None
+    assert int(tiny_mem["mem_limit"]) == cm.MIN_MEM_LIMIT_BYTES
+
 
 def test_validate_rpc_message_strict_allowlist():
     assert cm._validate_rpc_message({"type": "done", "ok": True})[0] == "done"
@@ -72,9 +86,55 @@ def test_detect_preferred_runtime_prefers_runsc(monkeypatch):
     fake_client = SimpleNamespace(info=lambda: {"Runtimes": {"runc": {}, "runsc": {}, "kata": {}}})
     assert cm._detect_preferred_runtime(fake_client) == "runsc"
 
+    # Transient info() error must NOT permanently negative-cache (True, None)
+    monkeypatch.setattr(cm, "_DETECTED_RUNTIME", (False, None))
+    def boom():
+        raise RuntimeError("daemon restarting")
+    assert cm._detect_preferred_runtime(SimpleNamespace(info=boom)) is None
+    assert cm._DETECTED_RUNTIME == (False, None)
+
     monkeypatch.setattr(cm, "_DETECTED_RUNTIME", (False, None))
     no_iso = SimpleNamespace(info=lambda: {"Runtimes": {"runc": {}}})
     assert cm._detect_preferred_runtime(no_iso) is None
+
+
+def test_run_container_session_cancelled_before_create_does_not_leak(monkeypatch):
+    import threading
+
+    created = []
+    fake_client = SimpleNamespace(
+        info=lambda: {"Runtimes": {}},
+        containers=SimpleNamespace(create=lambda **kw: created.append(kw)),
+    )
+    monkeypatch.setattr(cm.docker_service, "_get_client", lambda: fake_client)
+    monkeypatch.setattr(cm, "_ensure_image", lambda client, image: None)
+    cancel = threading.Event()
+    cancel.set()
+
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    try:
+        res = cm._run_container_session(
+            {
+                "entry_source": "print(1)",
+                "code": "result = 1",
+                "image": "python:3.12-slim",
+                "timeout_seconds": 10.0,
+                "mem_limit": str(cm.MIN_MEM_LIMIT_BYTES),
+                "pids_limit": 64,
+                "nano_cpus": 1_000_000_000,
+                "runtime": None,
+            },
+            loop=loop,
+            send_json_fn=lambda payload: None,
+            recv_rpc_response_fn=lambda eid, t: None,
+            cancel_event=cancel,
+        )
+    finally:
+        loop.close()
+    assert res["ok"] is False
+    assert created == []
 
 
 def test_code_mode_ws_requires_auth_and_valid_init(monkeypatch):

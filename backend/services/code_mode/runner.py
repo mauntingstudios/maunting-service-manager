@@ -15,15 +15,16 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+import socket
 import struct
 import threading
 import time
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from config import settings
 from services import docker_service
 from services.ai_redaction import redact_sensitive_text
-from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,9 @@ _SANDBOX_ENTRY_PATH = Path(__file__).resolve().parent / "sandbox_entry.py"
 _SANDBOX_ENTRY_SOURCE = _SANDBOX_ENTRY_PATH.read_text(encoding="utf-8")
 
 #: Echte Sicherheits-/DoS-Schutzgrenzen (keine Tool-Discovery-Limits!).
+#: Hinweis: Konstanten/Protokoll muessen mit `msm-agent/routers/code_mode.py` synchron bleiben.
 MAX_RPC_FRAME_BYTES = 256 * 1024
+MAX_INIT_FRAME_BYTES = 512 * 1024
 MAX_CODE_BYTES = 128 * 1024
 MAX_OUTPUT_CHARS = 32_000
 DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -48,9 +51,16 @@ _SANDBOX_ENV = {
     "LC_ALL": "C.UTF-8",
 }
 
+_DIRECT_CONCURRENCY_LIMIT = threading.BoundedSemaphore(2)
 
-class SandboxUnavailableError(RuntimeError):
-    """Container-Runtime ist nicht verfuegbar (Fail-Closed)."""
+
+def _timeout_result(timeout: float) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "result": None,
+        "stdout": "",
+        "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
+    }
 
 
 def _sandbox_image() -> str:
@@ -60,6 +70,7 @@ def _sandbox_image() -> str:
     )
 
 
+_RUNTIME_LOCK = threading.Lock()
 _RUNTIME_WARNED = False
 _DETECTED_RUNTIME: tuple[bool, str | None] = (False, None)
 _ISOLATED_RUNTIMES = ("runsc", "kata", "kata-qemu", "kata-fc")
@@ -71,35 +82,43 @@ def _detect_preferred_runtime(client: Any) -> str | None:
     explicit = _sandbox_runtime()
     if explicit and explicit != "runc":
         return docker_service._validated_runtime(explicit)
-    if _DETECTED_RUNTIME[0]:
-        return _DETECTED_RUNTIME[1]
+    with _RUNTIME_LOCK:
+        if _DETECTED_RUNTIME[0]:
+            return _DETECTED_RUNTIME[1]
     chosen: str | None = None
+    succeeded = False
     try:
         info = client.info() if hasattr(client, "info") else {}
-        runtimes = info.get("Runtimes") if isinstance(info, dict) else None
-        if isinstance(runtimes, dict):
-            for candidate in _ISOLATED_RUNTIMES:
-                if candidate in runtimes:
-                    chosen = docker_service._validated_runtime(candidate)
-                    if chosen:
-                        break
+        if isinstance(info, dict):
+            succeeded = True
+            runtimes = info.get("Runtimes")
+            if isinstance(runtimes, dict):
+                for candidate in _ISOLATED_RUNTIMES:
+                    if candidate in runtimes:
+                        chosen = docker_service._validated_runtime(candidate)
+                        if chosen:
+                            break
     except Exception as exc:
         logger.debug("Docker-Runtime-Erkennung uebersprungen: %s", type(exc).__name__)
-    _DETECTED_RUNTIME = (True, chosen)
+    if succeeded:
+        with _RUNTIME_LOCK:
+            _DETECTED_RUNTIME = (True, chosen)
     return chosen
 
 
 def _warn_if_shared_kernel_runtime(validated_rt: str | None) -> None:
     global _RUNTIME_WARNED
-    if _RUNTIME_WARNED:
+    if validated_rt in _ISOLATED_RUNTIMES:
         return
-    if validated_rt not in _ISOLATED_RUNTIMES:
+    with _RUNTIME_LOCK:
+        if _RUNTIME_WARNED:
+            return
         _RUNTIME_WARNED = True
-        logger.warning(
-            "Code-Mode-Sandbox laeuft auf Runtime '%s' (geteilter Host-Kernel). "
-            "Fuer Mandanten-Produktionsserver wird 'runsc' (gVisor) oder 'kata' empfohlen.",
-            validated_rt or "runc",
-        )
+    logger.warning(
+        "Code-Mode-Sandbox laeuft auf Runtime '%s' (geteilter Host-Kernel). "
+        "Fuer Mandanten-Produktionsserver wird 'runsc' (gVisor) oder 'kata' empfohlen.",
+        validated_rt or "runc",
+    )
 
 
 def _sandbox_runtime() -> str | None:
@@ -118,11 +137,13 @@ def _raw_socket(attached: Any) -> Any:
     return attached
 
 
-def _write_line(sock: Any, payload: dict[str, Any]) -> None:
+def _write_line(sock: Any, payload: dict[str, Any], *, max_bytes: int = MAX_RPC_FRAME_BYTES) -> None:
     raw = (
         json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
     ).encode("utf-8")
-    if len(raw) > MAX_RPC_FRAME_BYTES:
+    if len(raw) > max_bytes:
+        if payload.get("type") == "init":
+            raise ValueError("Init-Frame ueberschreitet Maximalgroesse")
         err_payload = {"id": payload.get("id"), "error": "RPC-Antwort ueberschreitet Frame-Limit"}
         raw = (json.dumps(err_payload, ensure_ascii=False) + "\n").encode("utf-8")
     sock.sendall(raw)
@@ -246,12 +267,7 @@ def _run_via_local_agent(
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return {
-                        "ok": False,
-                        "result": None,
-                        "stdout": "",
-                        "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-                    }
+                    return _timeout_result(timeout)
                 raw = ws.recv(timeout=remaining)
                 if not isinstance(raw, str):
                     raw = raw.decode("utf-8", errors="replace")
@@ -264,7 +280,7 @@ def _run_via_local_agent(
                     }
                 try:
                     msg = json.loads(raw)
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, RecursionError):
                     continue
 
                 kind, req_id, method, params = _validate_rpc_message(msg)
@@ -287,6 +303,8 @@ def _run_via_local_agent(
                     ws.send(json.dumps({"type": "rpc_response", "id": req_id, "error": f"Ungueltige RPC-Parameter fuer: {method}"}))
                     continue
                 if kind == "rpc" and req_id is not None and method is not None and params is not None:
+                    if time.monotonic() >= deadline:
+                        return _timeout_result(timeout)
                     try:
                         rpc_result = on_rpc(method, params)
                         encoded = json.dumps(
@@ -399,7 +417,7 @@ def run_sandboxed_code(
         "cap_drop": list(docker_service._HARDENING_CAP_DROP),
         "security_opt": docker_service._container_security_options(False),
         "pids_limit": eff_pids,
-        "nano_cpus": int(getattr(settings, "coding_sandbox_nano_cpus", 1_000_000_000)),
+        "nano_cpus": eff_nano_cpus,
         "mem_limit": eff_mem,
         "memswap_limit": eff_mem,
         "oom_score_adj": 500,
@@ -428,6 +446,11 @@ def run_sandboxed_code(
             if cleaned_up:
                 return
             cleaned_up = True
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
             if attached is not None:
                 try:
                     attached.close()
@@ -447,157 +470,140 @@ def run_sandboxed_code(
         timed_out.set()
         _cleanup_container_and_socket()
 
-    try:
-        docker_service._ensure_image_available(client, image)
-        container = client.containers.create(**kwargs)
-        attached = container.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
-        sock = _raw_socket(attached)
-        kill_timer = threading.Timer(timeout, _force_kill_on_timeout)
-        kill_timer.daemon = True
-        kill_timer.start()
-        container.start()
+    with _DIRECT_CONCURRENCY_LIMIT:
+        try:
+            docker_service._ensure_image_available(client, image)
+            container = client.containers.create(**kwargs)
+            attached = container.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
+            sock = _raw_socket(attached)
+            kill_timer = threading.Timer(timeout, _force_kill_on_timeout)
+            kill_timer.daemon = True
+            kill_timer.start()
+            container.start()
 
-        # Code als erstes NDJSON-Frame ueber stdin uebergeben (vermeidet ARG_MAX / E2BIG).
-        _write_line(sock, {"type": "init", "code": code})
-
-        while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or timed_out.is_set():
-                return {
-                    "ok": False,
-                    "result": None,
-                    "stdout": "",
-                    "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-                }
+                return _timeout_result(timeout)
             try:
                 sock.settimeout(remaining)
             except Exception:
                 pass
-            header = _read_exact(sock, 8)
-            if timed_out.is_set():
-                return {
-                    "ok": False,
-                    "result": None,
-                    "stdout": "",
-                    "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-                }
-            if len(header) < 8:
-                break
-            stream_type, length = struct.unpack(">BxxxI", header)
-            if length > MAX_RPC_FRAME_BYTES:
-                return {
-                    "ok": False,
-                    "result": None,
-                    "stdout": "",
-                    "error": "Sandbox-Ausgabe ueberschreitet Frame-Limit.",
-                }
-            data = _read_exact(sock, length)
-            if len(data) < length:
-                break
+            # Code als erstes NDJSON-Frame ueber stdin uebergeben (vermeidet ARG_MAX / E2BIG).
+            _write_line(sock, {"type": "init", "code": code}, max_bytes=MAX_INIT_FRAME_BYTES)
 
-            if stream_type == 2:
-                if len(stderr_buf) < MAX_OUTPUT_CHARS:
-                    stderr_buf.extend(data[: MAX_OUTPUT_CHARS - len(stderr_buf)])
-                continue
-            if stream_type != 1:
-                continue
-
-            stdout_buf.extend(data)
-            if len(stdout_buf) > MAX_RPC_FRAME_BYTES:
-                return {
-                    "ok": False,
-                    "result": None,
-                    "stdout": "",
-                    "error": "Sandbox-Ausgabe ueberschreitet Pufferlimit.",
-                }
-
-            while b"\n" in stdout_buf:
-                nl_idx = stdout_buf.index(b"\n")
-                raw_line = bytes(stdout_buf[:nl_idx])
-                del stdout_buf[: nl_idx + 1]
-                if not raw_line.strip():
-                    continue
-                if len(raw_line) > MAX_RPC_FRAME_BYTES:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or timed_out.is_set():
+                    return _timeout_result(timeout)
+                try:
+                    sock.settimeout(remaining)
+                except Exception:
+                    pass
+                header = _read_exact(sock, 8)
+                if timed_out.is_set():
+                    return _timeout_result(timeout)
+                if len(header) < 8:
+                    break
+                stream_type, length = struct.unpack(">BxxxI", header)
+                if length > MAX_RPC_FRAME_BYTES:
                     return {
                         "ok": False,
                         "result": None,
                         "stdout": "",
-                        "error": "RPC-Zeile ueberschreitet Frame-Limit.",
+                        "error": "Sandbox-Ausgabe ueberschreitet Frame-Limit.",
                     }
-                try:
-                    msg = json.loads(raw_line.decode("utf-8", errors="replace"))
-                except json.JSONDecodeError:
+                data = _read_exact(sock, length)
+                if len(data) < length:
+                    break
+
+                if stream_type == 2:
+                    if len(stderr_buf) < MAX_OUTPUT_CHARS:
+                        stderr_buf.extend(data[: MAX_OUTPUT_CHARS - len(stderr_buf)])
+                    continue
+                if stream_type != 1:
                     continue
 
-                kind, req_id, method, params = _validate_rpc_message(msg)
-                if kind == "done":
-                    done_payload = msg
-                    break
-                if kind == "invalid_method":
-                    _write_line(sock, {"id": req_id, "error": f"Nicht erlaubte RPC-Methode: {method}"})
-                    continue
-                if kind == "invalid_params":
-                    _write_line(sock, {"id": req_id, "error": f"Ungueltige RPC-Parameter fuer: {method}"})
-                    continue
-                if kind == "rpc" and req_id is not None and method is not None and params is not None:
-                    if time.monotonic() >= deadline or timed_out.is_set():
+                stdout_buf.extend(data)
+                if len(stdout_buf) > MAX_RPC_FRAME_BYTES:
+                    return {
+                        "ok": False,
+                        "result": None,
+                        "stdout": "",
+                        "error": "Sandbox-Ausgabe ueberschreitet Pufferlimit.",
+                    }
+
+                while b"\n" in stdout_buf:
+                    nl_idx = stdout_buf.index(b"\n")
+                    raw_line = bytes(stdout_buf[:nl_idx])
+                    del stdout_buf[: nl_idx + 1]
+                    if not raw_line.strip():
+                        continue
+                    if len(raw_line) > MAX_RPC_FRAME_BYTES:
                         return {
                             "ok": False,
                             "result": None,
                             "stdout": "",
-                            "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
+                            "error": "RPC-Zeile ueberschreitet Frame-Limit.",
                         }
                     try:
-                        rpc_result = on_rpc(method, params)
-                        _write_line(sock, {"id": req_id, "result": rpc_result})
-                    except Exception as rpc_exc:
-                        _write_line(sock, {"id": req_id, "error": redact_sensitive_text(str(rpc_exc))[:500]})
+                        msg = json.loads(raw_line.decode("utf-8", errors="replace"))
+                    except (json.JSONDecodeError, RecursionError):
+                        continue
+
+                    kind, req_id, method, params = _validate_rpc_message(msg)
+                    if kind == "done":
+                        done_payload = msg
+                        break
+                    if kind == "invalid_method":
+                        _write_line(sock, {"id": req_id, "error": f"Nicht erlaubte RPC-Methode: {method}"})
+                        continue
+                    if kind == "invalid_params":
+                        _write_line(sock, {"id": req_id, "error": f"Ungueltige RPC-Parameter fuer: {method}"})
+                        continue
+                    if kind == "rpc" and req_id is not None and method is not None and params is not None:
+                        if time.monotonic() >= deadline or timed_out.is_set():
+                            return _timeout_result(timeout)
+                        try:
+                            rpc_result = on_rpc(method, params)
+                            _write_line(sock, {"id": req_id, "result": rpc_result})
+                        except Exception as rpc_exc:
+                            _write_line(sock, {"id": req_id, "error": redact_sensitive_text(str(rpc_exc))[:500]})
+
+                if done_payload is not None:
+                    break
 
             if done_payload is not None:
-                break
+                out_err = done_payload.get("error")
+                stderr_text = stderr_buf.decode("utf-8", errors="replace").strip()
+                if not out_err and not done_payload.get("ok") and stderr_text:
+                    out_err = stderr_text[:4000]
+                return {
+                    "ok": bool(done_payload.get("ok")),
+                    "result": done_payload.get("result"),
+                    "stdout": str(done_payload.get("stdout") or "")[:MAX_OUTPUT_CHARS],
+                    **({"error": redact_sensitive_text(str(out_err))[:4000]} if out_err else {}),
+                }
 
-        if done_payload is not None:
-            out_err = done_payload.get("error")
             stderr_text = stderr_buf.decode("utf-8", errors="replace").strip()
-            if not out_err and not done_payload.get("ok") and stderr_text:
-                out_err = stderr_text[:4000]
-            return {
-                "ok": bool(done_payload.get("ok")),
-                "result": done_payload.get("result"),
-                "stdout": str(done_payload.get("stdout") or "")[:MAX_OUTPUT_CHARS],
-                **({"error": redact_sensitive_text(str(out_err))[:4000]} if out_err else {}),
-            }
-
-        stderr_text = stderr_buf.decode("utf-8", errors="replace").strip()
-        return {
-            "ok": False,
-            "result": None,
-            "stdout": "",
-            "error": redact_sensitive_text(stderr_text or "Code-Mode-Sandbox ohne Ergebnis beendet.")[:4000],
-        }
-    except TimeoutError:
-        return {
-            "ok": False,
-            "result": None,
-            "stdout": "",
-            "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
-        }
-    except Exception as exc:
-        if timed_out.is_set():
             return {
                 "ok": False,
                 "result": None,
                 "stdout": "",
-                "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
+                "error": redact_sensitive_text(stderr_text or "Code-Mode-Sandbox ohne Ergebnis beendet.")[:4000],
             }
-        logger.warning("Code-Mode-Sandbox-Fehler: %s", type(exc).__name__)
-        return {
-            "ok": False,
-            "result": None,
-            "stdout": "",
-            "error": f"Sandbox-Fehler: {type(exc).__name__}",
-        }
-    finally:
-        if kill_timer is not None:
-            kill_timer.cancel()
-        _cleanup_container_and_socket()
+        except TimeoutError:
+            return _timeout_result(timeout)
+        except Exception as exc:
+            if timed_out.is_set():
+                return _timeout_result(timeout)
+            logger.warning("Code-Mode-Sandbox-Fehler: %s", type(exc).__name__)
+            return {
+                "ok": False,
+                "result": None,
+                "stdout": "",
+                "error": f"Sandbox-Fehler: {type(exc).__name__}",
+            }
+        finally:
+            if kill_timer is not None:
+                kill_timer.cancel()
+            _cleanup_container_and_socket()

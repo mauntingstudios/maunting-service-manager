@@ -160,7 +160,6 @@ def execute_code_mode_script(
     rolle: str = "voll",
     familie: str | None = None,
     safe_search: bool | None = None,
-    docs_kontext: dict[str, Any] | None = None,
     guardian: GuardianKontext | None = None,
     aufgabe: AufgabenKontext | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
@@ -206,11 +205,20 @@ def execute_code_mode_script(
             return {"ok": True, "status": "pending_user_question", "tool": tool_name}
 
         if tool_name == "wait_until":
+            if rolle != "worker":
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "nur_worker"})
+                return {"ok": False, "error": "`wait_until` ist nur in Hintergrund-Workern verfuegbar."}
+            if outcome.pending_wake is not None:
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "already_parking"})
+                return {"ok": False, "status": "already_parking", "error": "Es ist bereits ein `wait_until` in dieser Runde vorgemerkt."}
             outcome.pending_wake = {"id": f"cm_wait_{uuid4().hex[:10]}", "name": tool_name, "arguments": arguments}
             outcome.executed_calls.append({"tool": tool_name, "ok": True, "deferred": "waiting_wake"})
             return {"ok": True, "status": "pending_wake", "tool": tool_name}
 
         if tool_name in DESKTOP_TOOLS or entry.is_stdio_mcp:
+            if herkunft != "desktop":
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "nur_desktop"})
+                return {"ok": False, "error": f"Werkzeug '{tool_name}' ist nur ueber den Desktop-Client verfuegbar."}
             call_rec = {"id": f"cm_desk_{uuid4().hex[:10]}", "name": tool_name, "arguments": arguments}
             outcome.pending_desktop_calls.append(call_rec)
             outcome.executed_calls.append({"tool": tool_name, "ok": True, "deferred": "desktop_job"})
@@ -246,7 +254,11 @@ def execute_code_mode_script(
                     return {"ok": False, "error": safe_err}
 
                 prop_dict = proposal_response(proposal).model_dump(mode="json")
-                is_always = (tool_name in ALWAYS_CONFIRM_TOOLS) or verlangt_klick(tool_name, prop_dict.get("preview"))
+                is_always = (
+                    (entry.mode == "always_confirm")
+                    or (tool_name in ALWAYS_CONFIRM_TOOLS)
+                    or verlangt_klick(tool_name, prop_dict.get("preview"))
+                )
                 if getattr(proposal, "autonomous", False) and not is_always:
                     try:
                         executed, exec_result = execute_autonomously(
@@ -333,8 +345,9 @@ def execute_code_mode_script(
         timeout_seconds=timeout_seconds,
     )
     outcome.ok = bool(raw_sandbox.get("ok"))
-    outcome.result = _ergebnis_schwaerzen(raw_sandbox.get("result"))
-    outcome.stdout = str(_ergebnis_schwaerzen(raw_sandbox.get("stdout") or ""))
+    saw_freitext = any(bool(c.get("freitext")) for c in outcome.executed_calls)
+    outcome.result = _ergebnis_schwaerzen(raw_sandbox.get("result"), freitext=saw_freitext)
+    outcome.stdout = str(_ergebnis_schwaerzen(raw_sandbox.get("stdout") or "", freitext=saw_freitext))
     raw_err = raw_sandbox.get("error")
     outcome.error = redact_sensitive_text(str(raw_err))[:4000] if raw_err else None
     outcome.sandbox_unavailable = bool(raw_sandbox.get("sandbox_unavailable"))
