@@ -897,6 +897,7 @@ export function PlanFormDialog({
                     id="plan-ai-memory"
                     type="number"
                     min={0}
+                    max={5000}
                     value={aiMaxMemory}
                     placeholder={t('passes.unlimited')}
                     onChange={(e) => setAiMaxMemory(e.target.value)}

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from schemas._billing import BuyerBillingCheckoutBase, BuyerBillingDefaults
 from schemas.ai_settings import RoleAiModelAccessItem, RoleAiModelAccessResponse
+from services.ai_limit_service import MAX_MEMORY_ENTRIES_MAX
 
 
 PassBillingInterval = Literal["month", "year"]
@@ -86,7 +87,7 @@ class PassPlanBase(BaseModel):
     ai_monthly_dictation_minutes_limit: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_max_reasoning_effort: StrictInt | None = Field(default=None, ge=0, le=5)
     ai_max_context_tokens: StrictInt | None = Field(default=None, ge=1024, le=2_000_000)
-    ai_max_memory_entries: StrictInt | None = Field(default=None, ge=0, le=100_000)
+    ai_max_memory_entries: StrictInt | None = Field(default=None, ge=0, le=MAX_MEMORY_ENTRIES_MAX)
     ai_max_attachment_storage_mb: StrictInt | None = Field(default=None, ge=0, le=102_400)
     ai_router_only: StrictBool = False
     ai_soft_cap_downgrade: StrictBool = False
@@ -163,7 +164,7 @@ class PassPlanUpdateRequest(BaseModel):
     ai_monthly_dictation_minutes_limit: StrictInt | None = Field(default=None, ge=0, le=100_000)
     ai_max_reasoning_effort: StrictInt | None = Field(default=None, ge=0, le=5)
     ai_max_context_tokens: StrictInt | None = Field(default=None, ge=1024, le=2_000_000)
-    ai_max_memory_entries: StrictInt | None = Field(default=None, ge=0, le=100_000)
+    ai_max_memory_entries: StrictInt | None = Field(default=None, ge=0, le=MAX_MEMORY_ENTRIES_MAX)
     ai_max_attachment_storage_mb: StrictInt | None = Field(default=None, ge=0, le=102_400)
     ai_router_only: StrictBool | None = None
     ai_soft_cap_downgrade: StrictBool | None = None
