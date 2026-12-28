@@ -262,8 +262,10 @@ async def _segment_katalog_und_modell_vorbereiten(
         if code_mode_sink is not None:
             code_mode_sink.clear()
             code_mode_sink.extend(cm_entries)
+        from services.ai_stream.lifecycle import _modellfaehigkeiten_und_kontextgrenze
+
         cache_marke, kontextgrenze, denken, denkstufe = (
-            await ai_stream._modellfaehigkeiten_und_kontextgrenze(
+            await _modellfaehigkeiten_und_kontextgrenze(
                 client=client,
                 vorbereitung=vorbereitung,
                 tools=tools,
