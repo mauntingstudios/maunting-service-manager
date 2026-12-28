@@ -41,7 +41,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/containers", tags=["code-mode"])
 
 _SANDBOX_ENTRY_PATH = Path(__file__).resolve().parents[1] / "security" / "code_mode_entry.py"
-_SANDBOX_ENTRY_SOURCE = _SANDBOX_ENTRY_PATH.read_text(encoding="utf-8")
+try:
+    _SANDBOX_ENTRY_SOURCE: str | None = _SANDBOX_ENTRY_PATH.read_text(encoding="utf-8")
+except OSError:
+    _SANDBOX_ENTRY_SOURCE = None
 
 MAX_RPC_FRAME_BYTES = 256 * 1024
 MAX_INIT_FRAME_BYTES = 512 * 1024
@@ -193,14 +196,16 @@ def _parse_and_clamp_mem_limit(raw: str) -> tuple[str | None, str | None]:
 
 
 def _allowed_images() -> frozenset[str]:
-    raw = str(
-        getattr(settings, "allowed_code_mode_images", "python:3.12-slim,python:3.13-slim")
-        or "python:3.12-slim"
-    )
+    raw_setting = getattr(settings, "allowed_code_mode_images", None)
+    if raw_setting is None:
+        raw = "python:3.12-slim,python:3.13-slim"
+    else:
+        raw = str(raw_setting)
     items = {part.strip() for part in raw.split(",") if part.strip()}
-    default_img = str(getattr(settings, "coding_sandbox_python_image", "python:3.12-slim") or "python:3.12-slim").strip()
-    if default_img:
-        items.add(default_img)
+    if raw_setting is None:
+        default_img = str(getattr(settings, "coding_sandbox_python_image", "python:3.12-slim") or "python:3.12-slim").strip()
+        if default_img:
+            items.add(default_img)
     return frozenset(items)
 
 
@@ -209,7 +214,13 @@ def _validate_init_payload(payload: Any) -> tuple[dict[str, Any] | None, str | N
         return None, "Expected init frame"
     code = payload.get("code")
     default_img = str(getattr(settings, "coding_sandbox_python_image", "python:3.12-slim") or "python:3.12-slim").strip()
-    image = str(payload.get("image") or default_img).strip()
+    raw_image = payload.get("image")
+    if raw_image is None:
+        image = default_img
+    elif not isinstance(raw_image, str) or raw_image != raw_image.strip():
+        return None, "invalid image"
+    else:
+        image = raw_image
     if not isinstance(code, str) or not code.strip():
         return None, "code is required"
     if len(code.encode("utf-8")) > MAX_CODE_BYTES:
@@ -217,7 +228,7 @@ def _validate_init_payload(payload: Any) -> tuple[dict[str, Any] | None, str | N
     if not image or len(image) > 512 or any(ch.isspace() for ch in image):
         return None, "invalid image"
     if image not in _allowed_images():
-        return None, f"image '{image}' is not allowed"
+        return None, "image is not allowed"
     try:
         timeout = float(payload.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
     except (TypeError, ValueError):
@@ -271,6 +282,16 @@ def _run_container_session(
     recv_rpc_response_fn,
     cancel_event: threading.Event,
 ) -> dict[str, Any]:
+    if not _SANDBOX_ENTRY_SOURCE:
+        logger.warning("Code-Mode-Sandbox entry script missing in msm-agent")
+        return {
+            "type": "done",
+            "ok": False,
+            "result": None,
+            "stdout": "",
+            "error": "Code-Mode-Sandbox nicht verfuegbar (Entry-Skript fehlt).",
+            "sandbox_unavailable": True,
+        }
     try:
         client = docker_service._get_client()
     except DockerUnavailableError as exc:

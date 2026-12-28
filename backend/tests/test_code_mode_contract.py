@@ -129,7 +129,7 @@ def test_execute_code_mode_script_rejects_second_park_action(monkeypatch):
         r1 = on_rpc(
             "tool.call",
             {
-                "name": "ask_user",
+                "name": "worker_frage",
                 "arguments": {
                     "question": "Welche Option?",
                     "options": [{"label": "Option A"}, {"label": "Option B"}],
@@ -141,7 +141,7 @@ def test_execute_code_mode_script_rejects_second_park_action(monkeypatch):
 
     monkeypatch.setattr(cm_tools, "run_sandboxed_code", fake_sandbox)
     catalog = [
-        CatalogEntry(name="ask_user", namespace="chat", mode="read", description="Frage", parameters={}, schema={}),
+        CatalogEntry(name="worker_frage", namespace="chat", mode="read", description="Frage", parameters={}, schema={}),
         CatalogEntry(name="wait_until", namespace="worker", mode="read", description="Warten", parameters={}, schema={}),
     ]
     out = cm_tools.execute_code_mode_script(
@@ -160,3 +160,86 @@ def test_execute_code_mode_script_rejects_second_park_action(monkeypatch):
     assert out.result["r2"]["status"] == "already_parking"
     assert len(out.pending_questions) == 1
     assert out.pending_wake is None
+
+
+def test_worker_ask_user_rejected_immediately_in_code_mode(monkeypatch):
+    def fake_sandbox(*, code, on_rpc, timeout_seconds):
+        r = on_rpc(
+            "tool.call",
+            {"name": "ask_user", "arguments": {"question": "Darf ich?", "options": [{"label": "Ja"}]}},
+        )
+        return {"ok": True, "result": r, "stdout": ""}
+
+    monkeypatch.setattr(cm_tools, "run_sandboxed_code", fake_sandbox)
+    catalog = [CatalogEntry(name="ask_user", namespace="chat", mode="read", description="Frage", parameters={}, schema={})]
+    out = cm_tools.execute_code_mode_script(
+        db_factory=lambda: None,
+        user_id=1,
+        conversation_id="c-2",
+        run_id="r-4",
+        code="result = 1",
+        catalog=catalog,
+        rolle="worker",
+    )
+    assert out.result["ok"] is False
+    assert out.pending_questions == []
+
+
+def test_desktop_prevalidation_blocks_attachments_and_non_vision_screenshot(monkeypatch):
+    def fake_sandbox(*, code, on_rpc, timeout_seconds):
+        r1 = on_rpc("tool.call", {"name": "desktop_system", "arguments": {"aktion": "bildschirm"}})
+        return {"ok": True, "result": r1, "stdout": ""}
+
+    monkeypatch.setattr(cm_tools, "run_sandboxed_code", fake_sandbox)
+    catalog = [
+        CatalogEntry(name="desktop_system", namespace="desktop", mode="read", description="System", parameters={}, schema={})
+    ]
+    out_att = cm_tools.execute_code_mode_script(
+        db_factory=lambda: None,
+        user_id=1,
+        conversation_id="c-3",
+        run_id="r-5",
+        code="result = 1",
+        catalog=catalog,
+        herkunft="desktop",
+        hat_anhaenge=True,
+        desktop_absicht=False,
+    )
+    assert out_att.result["ok"] is False
+    assert out_att.pending_desktop_calls == []
+
+    out_novis = cm_tools.execute_code_mode_script(
+        db_factory=lambda: None,
+        user_id=1,
+        conversation_id="c-4",
+        run_id="r-6",
+        code="result = 1",
+        catalog=catalog,
+        herkunft="desktop",
+        sieht=False,
+    )
+    assert out_novis.result["ok"] is False
+    assert out_novis.pending_desktop_calls == []
+
+
+def test_desktop_behandeln_skips_round_count_and_synthetic_messages():
+    usage = StreamUsage()
+    usage.tool_calls = [types.SimpleNamespace(id="cm_desk_1", name="desktop_screenshot", arguments={})]
+    messages: list[dict] = []
+    zustand = {"rounds": 2, "hat_anhaenge": True, "desktop_absicht": False}
+
+    frist, budget = interactions._desktop_behandeln(
+        current_usage=usage,
+        run_id="r-7",
+        user_id=1,
+        herkunft="desktop",
+        provider_messages=messages,
+        zustand=zustand,
+        rundentext="",
+        rundendeckel=10,
+        count_round=False,
+        append_messages=False,
+    )
+    assert frist is None and budget is False
+    assert zustand["rounds"] == 2
+    assert messages == []

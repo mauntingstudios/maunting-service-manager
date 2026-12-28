@@ -160,6 +160,9 @@ def execute_code_mode_script(
     rolle: str = "voll",
     familie: str | None = None,
     safe_search: bool | None = None,
+    hat_anhaenge: bool = False,
+    desktop_absicht: bool | None = None,
+    sieht: bool | None = None,
     guardian: GuardianKontext | None = None,
     aufgabe: AufgabenKontext | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
@@ -215,7 +218,7 @@ def execute_code_mode_script(
                 return {"ok": False, "status": "already_parking", "error": "In dieser Runde ist bereits eine andere Park-Aktion vorgemerkt."}
             from services.ai_action_service import question_payload
 
-            unbeaufsichtigt = (guardian is not None) or (aufgabe is not None)
+            unbeaufsichtigt = (guardian is not None) or (aufgabe is not None) or (rolle == "worker")
             if unbeaufsichtigt and not (rolle == "worker" and tool_name == "worker_frage"):
                 outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "unbeaufsichtigt"})
                 return {"ok": False, "error": "Rueckfragen sind in unbeaufsichtigten Laeufen nicht erlaubt."}
@@ -261,6 +264,18 @@ def execute_code_mode_script(
             if _has_non_desktop_park():
                 outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "already_parking"})
                 return {"ok": False, "status": "already_parking", "error": "In dieser Runde ist bereits eine andere Park-Aktion vorgemerkt."}
+            if hat_anhaenge and not bool(desktop_absicht):
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "AI_ATTACHMENT_DESKTOP_BLOCKED"})
+                return {
+                    "ok": False,
+                    "error": "Nicht an den Rechner uebergeben: Der Anhang liegt bereits als Datei oder Bild in diesem Gespraech.",
+                }
+            if sieht is False:
+                from services.ai_stream.interactions import _sieht_nicht
+
+                if _sieht_nicht({"sieht": sieht}, type("_CmShot", (), {"name": tool_name, "arguments": arguments})()):
+                    outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "KEIN_BLICK_GRUND"})
+                    return {"ok": False, "error": "Dieses Modell kann keine Bildschirmfotos auswerten."}
             call_rec = {"id": f"cm_desk_{uuid4().hex[:10]}", "name": tool_name, "arguments": arguments}
             outcome.pending_desktop_calls.append(call_rec)
             outcome.executed_calls.append({"tool": tool_name, "ok": True, "deferred": "desktop_job"})
@@ -289,8 +304,8 @@ def execute_code_mode_script(
                     )
                     if run_id is not None:
                         proposal.run_id = run_id
-                        db.commit()
                 except (AiActionValidationError, AiActionStateError) as exc:
+                    db.rollback()
                     safe_err = redact_sensitive_text(str(exc))[:300]
                     outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": safe_err})
                     return {"ok": False, "error": safe_err}
@@ -302,6 +317,7 @@ def execute_code_mode_script(
                     or verlangt_klick(tool_name, prop_dict.get("preview"))
                 )
                 if getattr(proposal, "autonomous", False) and not is_always:
+                    db.commit()
                     try:
                         executed, exec_result = execute_autonomously(
                             db, proposal_id=proposal.id, user=user
@@ -331,10 +347,12 @@ def execute_code_mode_script(
                         outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": safe_err})
                         return {"ok": False, "error": safe_err}
 
-                # Bestaetigung erforderlich -> merken, damit der Lauf sauber in `waiting_confirmation` parkt.
+                # Bestaetigung erforderlich -> vor db.commit() pruefen, damit keine verwaiste Zeile entsteht.
                 if outcome.pending_questions or outcome.pending_wake is not None or outcome.pending_desktop_calls:
+                    db.rollback()
                     outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "already_parking"})
                     return {"ok": False, "status": "already_parking", "error": "In dieser Runde ist bereits eine andere Park-Aktion vorgemerkt."}
+                db.commit()
                 outcome.proposals_created.append(prop_dict)
                 outcome.pending_proposal_ids.append(str(proposal.id))
                 outcome.executed_calls.append({

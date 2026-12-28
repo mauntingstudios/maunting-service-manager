@@ -79,6 +79,22 @@ def test_validate_init_payload_enforces_bounds_and_required_fields():
     assert clean_ok is not None
     assert "entry_source" not in clean_ok
 
+    # Non-string falsy image values and whitespace-padded names must be rejected
+    for bad in (False, 0, [], " python:3.12-slim "):
+        res, err = cm._validate_init_payload({"type": "init", "code": "result = 1", "image": bad})
+        assert res is None and err
+
+    # Explicit empty allowlist must NOT fail open to default_img
+    from config import settings as agent_settings
+
+    orig_allow = agent_settings.allowed_code_mode_images
+    try:
+        agent_settings.allowed_code_mode_images = "   "
+        res, err = cm._validate_init_payload({"type": "init", "code": "result = 1", "image": "python:3.12-slim"})
+        assert res is None and err == "image is not allowed"
+    finally:
+        agent_settings.allowed_code_mode_images = orig_allow
+
 
 def test_validate_rpc_message_strict_allowlist():
     assert cm._validate_rpc_message({"type": "done", "ok": True})[0] == "done"
