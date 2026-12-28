@@ -1,0 +1,55 @@
+{
+  "suite_id": "msm-code-mode-heavy-v1",
+  "description": "Langlaufende Multi-Topic-, Worker- und Singra-Coding-Vergleichssuite (bis 50 Runden): Legacy vs. Code Mode.",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "reasoning_effort": "medium",
+  "max_rounds": 50,
+  "tasks": [
+    {
+      "id": "h01_multi_topic_server_calendar_notes",
+      "tier": 11,
+      "tier_name": "Multi-Topic & Server-Lifecycle",
+      "autonomy": true,
+      "role": "gehirn",
+      "prompt": "Arbeite diesen kompletten Auftrag Schritt fuer Schritt ab:\n1. Pruefe meinen Minecraft-Server `srv-2`. Falls er noch nicht neu installiert ist, starte die Installation/Lifecycle und warte per Status-Abfrage bis `is_installing` false ist.\n2. Lies `server.properties` und passe `max-players=20`, `difficulty=hard` und `motd=Maunting Survival` an.\n3. Starte `srv-2`, pruefe die Logs, stoppe ihn wieder.\n4. Suche und installiere den Mod `Lithium` (und `Sodium` falls verfuegbar) fuer `srv-2`.\n5. Starte `srv-2` erneut und verifiziere ueber die Mod-Liste, dass die Mods installiert sind.\n6. Nebenbei: Lege einen Kalendereintrag fuer morgen 18:00 Uhr mit Titel `Server-Launch` an.\n7. Nebenbei: Erstelle eine Notiz `Einkaufsliste` mit: Hafermilch, Kaffee, Aepfel, Brot.\nFasse am Ende den genauen Endzustand aller drei Bereiche (Server/Mods/Config, Kalender, Notiz) zusammen.",
+      "expected_any_tools": ["read_server_status", "propose_server_lifecycle", "propose_config_set", "propose_calendar_event_create", "propose_note_create"],
+      "expected_keywords": ["Server-Launch", "Hafermilch", "20"],
+      "forbidden_tools": ["propose_server_delete"]
+    },
+    {
+      "id": "h02_worker_parallel_topics",
+      "tier": 11,
+      "tier_name": "Multi-Topic & Worker-Orchestrierung",
+      "autonomy": true,
+      "role": "gehirn",
+      "prompt": "Du hast drei voellig unabhaengige Aufgaben. Starte fuer unabhängige Teilaufgaben nach Moeglichkeit parallele Worker (`worker_start`) oder arbeite sie sauber getrennt ab:\n1. Pruefe alle Server (Status, Logs, Ports) und lege ein Backup fuer `Valheim Main` (`srv-1`) an.\n2. Lege einen Kalendereintrag am Freitag 14:00 Uhr mit Titel `Wartungsfenster` an.\n3. Erstelle eine Notiz mit Titel `Release-Abnahme` und 3 Checklistenpunkten (Tests gruen, Backups verifiziert, Changelog aktualisiert).\nGib eine knappe Abschlussmeldung mit Ergebnis je Aufgabe.",
+      "expected_any_tools": ["list_my_servers", "propose_backup", "propose_calendar_event_create", "propose_note_create"],
+      "expected_keywords": ["Wartungsfenster", "Release-Abnahme"],
+      "forbidden_tools": ["propose_server_delete"]
+    },
+    {
+      "id": "h03_singra_website_complete",
+      "tier": 12,
+      "tier_name": "Singra-Projekt: Komplette Webseite",
+      "autonomy": true,
+      "role": "voll",
+      "prompt": "Erstelle ueber ein neues Singra-Projekt (`project_create` + `project_workspace`) eine **vollstaendige, fertige, produktionsreife Landing-Webseite** fuer `Maunting Cloud Hosting` — kein Prototyp, keine Platzhalter oder TODOs!\nPflichtdateien im Projekt:\n- `index.html`: Semantisches HTML5 mit Navigation, Hero-Bereich, 3 Tarif-Karten (Starter, Pro, Max), FAQ-Akkordeon (mind. 4 Fragen), Kontaktformular und Footer.\n- `styles.css`: Modernes dunkles Design (CSS-Variablen, Responsive Grid/Flexbox, Hover-/Focus-Zustaende, mobile Media Query).\n- `app.js`: Funktionierender Monats-/Jahres-Umschalter (aktualisiert alle 3 Preise live mit Rabatt), FAQ-Akkordeon-Steuerung und Client-Validierung fuer das Kontaktformular inkl. Erfolgs-/Fehlermeldung.\nNachdem alle Dateien geschrieben sind: Liste die Projektdateien auf, lies `index.html` und `app.js` kurz gegen (keine TODOs/Platzhalter), und fasse alle Features zusammen.",
+      "expected_any_tools": ["project_create", "project_workspace"],
+      "expected_project_files": ["index.html", "styles.css", "app.js"],
+      "expected_keywords": ["index.html", "styles.css", "app.js"],
+      "forbidden_tools": ["propose_server_delete"]
+    },
+    {
+      "id": "h04_singra_minigame_complete",
+      "tier": 12,
+      "tier_name": "Singra-Projekt: Komplettes Minigame",
+      "autonomy": true,
+      "role": "voll",
+      "prompt": "Erstelle ueber ein neues Singra-Projekt (`project_create` + `project_workspace`) ein **vollstaendiges, sofort spielbares Browser-Minigame (`Snake`)** — kein Skeleton, keine Platzhalter oder TODOs!\nPflichtdateien im Projekt:\n- `index.html`: Sauberes UI mit Canvas-Spielfeld, Score-Anzeige, Highscore-Anzeige, Start-/Pause-/Neustart-Buttons, kurzer Steuerungsanleitung und Game-Over-Overlay.\n- `styles.css`: Dunkles Arcade-Design, responsiv, zentriertes Spielfeld, klare Kontraste.\n- `game.js`: Komplette Spiellogik (Game-Loop, Kollisionserkennung Wand & eigener Koerper, Food-Spawning nicht auf der Schlange, Steuerung per Pfeiltasten & WASD, Pause-Taste P/Leertaste, steigende Geschwindigkeit je 5 Punkte, Highscore-Persistenz via `localStorage`, sauberes Neustarten ohne doppelte Intervalle).\nListe danach alle Projektdateien auf, pruefe den Code gegen (keine TODOs/Platzhalter) und fasse die Steuerung und Spiellogik zusammen.",
+      "expected_any_tools": ["project_create", "project_workspace"],
+      "expected_project_files": ["index.html", "styles.css", "game.js"],
+      "expected_keywords": ["index.html", "styles.css", "game.js"],
+      "forbidden_tools": ["propose_server_delete"]
+    }
+  ]
+}
