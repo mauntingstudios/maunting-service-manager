@@ -317,6 +317,7 @@ Operators choose panel-wide under **Settings → AI → Agent & safety limits** 
 - **Legacy (Semantic routing, default):** Pre-selects relevant tools semantically into the prompt. Requires no Docker sandbox and works immediately.
 - **Code Mode (`search` + `execute`):** Exposes only two tools (`search` and `execute`). The model discovers all allowed built-in and MCP tools (without the legacy 8-tool per-server cap) and runs Python inside an isolated offline Docker sandbox (`network_mode="none"`, `read_only=True`, `user=65534:65534`, `cap_drop=["ALL"]`, `no-new-privileges`, OCI `seccomp`, no host volumes, no secrets). Keeps prompt caching stable and lowers token cost on long tasks.
 - **Security:** RBAC, autonomy rules, `always_confirm` approvals, secret redaction, and `untrusted` wrapping remain strictly enforced on the backend in both modes. Without an active container runtime, `execute` fails closed (no host fallback).
+- **Production multi-tenant recommendation:** Standard `runc` shares the host kernel. For multi-tenant commercial hosting, install **gVisor (`runsc`)** or **Kata** and set `MSM_CODING_SANDBOX_RUNTIME=runsc` (or `MSM_DEFAULT_UNTRUSTED_RUNTIME=runsc`). When running on `runc`, the panel logs a one-time warning.
 
 See the canonical German guide in `docs/de-docs/self-hosting.md` for full details.
 

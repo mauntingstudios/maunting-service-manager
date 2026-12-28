@@ -59,6 +59,22 @@ def _sandbox_image() -> str:
     )
 
 
+_RUNTIME_WARNED = False
+
+
+def _warn_if_shared_kernel_runtime(validated_rt: str | None) -> None:
+    global _RUNTIME_WARNED
+    if _RUNTIME_WARNED:
+        return
+    if validated_rt not in {"runsc", "kata", "kata-qemu", "kata-fc"}:
+        _RUNTIME_WARNED = True
+        logger.warning(
+            "Code-Mode-Sandbox laeuft auf Runtime '%s' (geteilter Host-Kernel). "
+            "Fuer Mandanten-Produktionsserver wird 'runsc' (gVisor) oder 'kata' empfohlen.",
+            validated_rt or "runc",
+        )
+
+
 def _sandbox_runtime() -> str | None:
     raw = (
         getattr(settings, "coding_sandbox_runtime", "")
@@ -150,6 +166,7 @@ def run_sandboxed_code(
 
     image = _sandbox_image()
     validated_rt = docker_service._validated_runtime(_sandbox_runtime())
+    _warn_if_shared_kernel_runtime(validated_rt)
     timeout = max(MIN_TIMEOUT_SECONDS, min(float(timeout_seconds or DEFAULT_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS))
     eff_mem = str(getattr(settings, "coding_sandbox_mem_limit", "256m") or "256m")
     eff_pids = min(max(16, int(getattr(settings, "coding_sandbox_pids_limit", 64) or 64)), 256)

@@ -170,7 +170,7 @@ export function AiWorkerSettings({ canWrite }: { canWrite: boolean }) {
           <div className="w-full shrink-0 sm:w-72">
             <Dropdown
               value={entwurf.toolMode}
-              onValueChange={(wert) => {
+              onChange={(wert) => {
                 if (wert === 'legacy' || wert === 'code_mode') {
                   setEntwurf((jetzt) => (jetzt ? { ...jetzt, toolMode: wert } : jetzt))
                 }

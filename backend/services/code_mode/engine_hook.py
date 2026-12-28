@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from config import settings
 from database import SessionLocal
-from models import AiActionProposal, User
+from models import AiToolResult, User
 from services import ai_run_broker, ai_worker_limits
 from services.ai_redaction import redact_sensitive_text
 from services.ai_stream.context import familie_aus_zustand, safe_search_aus_zustand
@@ -101,6 +101,32 @@ def build_code_mode_segment(
     return list(CODE_MODE_TOOL_DEFS), entries, block
 
 
+def _persist_tool_result(
+    *,
+    conversation_id: str,
+    run_id: str | None,
+    tool_name: str,
+    payload: dict[str, Any],
+) -> None:
+    """Speichert einen kompakten, geschwaerzten `AiToolResult`-Eintrag fuer Audit und Verlauf."""
+    try:
+        safe_name = str(tool_name or "code_mode")[:64]
+        safe_json = redact_sensitive_text(json.dumps(payload, ensure_ascii=False, default=str))[:16_000]
+        with SessionLocal() as db:
+            db.add(
+                AiToolResult(
+                    id=str(uuid4()),
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    tool_name=safe_name,
+                    result_json=safe_json,
+                )
+            )
+            db.commit()
+    except Exception as exc:
+        logger.debug("AiToolResult-Persistierung im Code Mode uebersprungen: %s", type(exc).__name__)
+
+
 @dataclass
 class CodeModeRoundResult:
     geparkt: bool = False
@@ -141,6 +167,12 @@ async def execute_code_mode_round(
         if name == "search":
             payload = await asyncio.to_thread(execute_code_mode_search, catalog, args)
             ok = bool(payload.get("ok"))
+            _persist_tool_result(
+                conversation_id=conversation_id,
+                run_id=run_id,
+                tool_name="search",
+                payload={"ok": ok, "query": args.get("query"), "total": payload.get("total", 0)},
+            )
             ai_run_broker.veroeffentlichen(
                 run_id,
                 "tool",
@@ -210,6 +242,23 @@ async def execute_code_mode_round(
             if outcome.pending_proposal_ids:
                 payload["pending_confirmation_ids"] = outcome.pending_proposal_ids
 
+            for sub in outcome.executed_calls:
+                _persist_tool_result(
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    tool_name=str(sub.get("tool") or "execute_subcall"),
+                    payload=sub,
+                )
+            _persist_tool_result(
+                conversation_id=conversation_id,
+                run_id=run_id,
+                tool_name="execute",
+                payload={
+                    "ok": outcome.ok,
+                    "calls_made": len(outcome.executed_calls),
+                    "pending_confirmation_ids": outcome.pending_proposal_ids,
+                },
+            )
             ai_run_broker.veroeffentlichen(
                 run_id,
                 "tool",

@@ -15,7 +15,11 @@ from sqlalchemy.orm import Session
 
 from models import AiMcpServer
 from services.mcp.client import McpClient, McpFehler
-from services.mcp.sicherheit import McpZielFehler
+from services.mcp.sicherheit import (
+    MAX_SCHEMA_BYTES,
+    MAX_WERKZEUGE_JE_SERVER as MAX_WERKZEUGE,
+    McpZielFehler,
+)
 
 
 def entdecke(
@@ -47,9 +51,7 @@ def entdecke(
         return client.tools_list()
 
 
-MAX_WERKZEUGE = 128
 MAX_BESCHREIBUNG = 2000
-MAX_SCHEMA_BYTES = 64 * 1024
 
 
 def normalisiere_werkzeuge(roh: list[dict]) -> list[dict]:

@@ -191,7 +191,9 @@ def build_allowed_catalog(
         erlaubt = erlaubt - DESKTOP_TOOLS - stdio_mcp_names
 
     # Meta-Tools selbst niemals rekursiv im Katalog anbieten.
-    erlaubt = erlaubt - {"find_tools", "search", "execute"}
+    from services.code_mode.tools import CODE_MODE_TOOL_NAMES
+
+    erlaubt = erlaubt - CODE_MODE_TOOL_NAMES - {"find_tools"}
 
     builtin_by_name: dict[str, dict[str, Any]] = {}
     for item in provider_tool_definitions():

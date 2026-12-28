@@ -245,16 +245,19 @@ class AiMemorySearchStatus(BaseModel):
     ready: bool
 
 
+from services import ai_worker_limits
+
+
 class AiWorkerPolicyUpdate(BaseModel):
     """Die zentralen Betreiber-Deckel fuer Worker, Agenten-Loops und Autonomie."""
 
-    max_parallel_workers: int = Field(ge=1, le=200)
-    rounds_per_worker: int = Field(ge=4, le=2_000)
-    read_rounds_per_run: int | None = Field(default=None, ge=4, le=5_000)
-    write_rounds_per_run: int | None = Field(default=None, ge=1, le=2_000)
-    max_same_tool_calls: int | None = Field(default=None, ge=2, le=1_000)
-    max_polling_calls: int | None = Field(default=None, ge=2, le=1_000)
-    autonomy_default_max_actions_per_hour: int | None = Field(default=None, ge=0, le=1_000)
+    max_parallel_workers: int = Field(ge=ai_worker_limits.MIN_WORKER, le=ai_worker_limits.MAX_WORKER)
+    rounds_per_worker: int = Field(ge=ai_worker_limits.MIN_RUNDEN, le=ai_worker_limits.MAX_RUNDEN)
+    read_rounds_per_run: int | None = Field(default=None, ge=ai_worker_limits.MIN_LESERUNDEN, le=ai_worker_limits.MAX_LESERUNDEN)
+    write_rounds_per_run: int | None = Field(default=None, ge=ai_worker_limits.MIN_SCHREIBRUNDEN, le=ai_worker_limits.MAX_SCHREIBRUNDEN)
+    max_same_tool_calls: int | None = Field(default=None, ge=ai_worker_limits.MIN_GLEICHE_AUFRUFE, le=ai_worker_limits.MAX_GLEICHE_AUFRUFE)
+    max_polling_calls: int | None = Field(default=None, ge=ai_worker_limits.MIN_POLLING_AUFRUFE, le=ai_worker_limits.MAX_POLLING_AUFRUFE)
+    autonomy_default_max_actions_per_hour: int | None = Field(default=None, ge=ai_worker_limits.MIN_AUTONOMIE_AKTIONEN, le=ai_worker_limits.MAX_AUTONOMIE_AKTIONEN)
     tool_mode: str | None = Field(default=None, pattern="^(legacy|code_mode)$")
 
 
@@ -266,7 +269,7 @@ class AiWorkerPolicyStatus(BaseModel):
     max_same_tool_calls: int
     max_polling_calls: int
     autonomy_default_max_actions_per_hour: int
-    tool_mode: str = "legacy"
+    tool_mode: str = ai_worker_limits.STANDARD_TOOL_MODE
     min_workers: int
     max_workers: int
     min_rounds: int

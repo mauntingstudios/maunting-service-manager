@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
 import sys
 import traceback
 
@@ -80,29 +81,31 @@ class _RpcBridge:
         self._send(payload)
 
 
-class _ToolsClient:
-    def __init__(self, rpc: _RpcBridge) -> None:
-        self._rpc = rpc
+def _make_tools_client(rpc: _RpcBridge):
+    """Schliesst `_RpcBridge` in einer Closure ein, sodass Nutzercode kein `tools._rpc` erreicht."""
 
-    def search(
-        self,
-        query: str,
-        limit: int | None = None,
-        offset: int = 0,
-        namespace: str | None = None,
-    ):
-        params: dict = {"query": str(query or ""), "offset": int(offset or 0)}
-        if limit is not None:
-            params["limit"] = int(limit)
-        if namespace is not None:
-            params["namespace"] = str(namespace)
-        return self._rpc.request("tool.search", params)
+    class _ToolsClient:
+        def search(
+            self,
+            query: str,
+            limit: int | None = None,
+            offset: int = 0,
+            namespace: str | None = None,
+        ):
+            params: dict = {"query": str(query or ""), "offset": int(offset or 0)}
+            if limit is not None:
+                params["limit"] = int(limit)
+            if namespace is not None:
+                params["namespace"] = str(namespace)
+            return rpc.request("tool.search", params)
 
-    def call(self, name: str, args: dict | None = None):
-        return self._rpc.request(
-            "tool.call",
-            {"name": str(name or ""), "arguments": args if isinstance(args, dict) else {}},
-        )
+        def call(self, name: str, args: dict | None = None):
+            return rpc.request(
+                "tool.call",
+                {"name": str(name or ""), "arguments": args if isinstance(args, dict) else {}},
+            )
+
+    return _ToolsClient()
 
 
 def _trim_utf8(text: str, max_bytes: int) -> str:
@@ -148,8 +151,18 @@ def _read_initial_code(raw_in) -> str:
 
 
 def _main() -> int:
+    # Echten RPC-Ausgabekanal auf ein privates FD duplizieren und fd 1 sofort
+    # auf /dev/null umlenken, damit Nutzercode weder ueber `sys.__stdout__`
+    # noch ueber `os.write(1, ...)` gefaelschte NDJSON-Frames injizieren kann.
     raw_in = sys.stdin.buffer
-    raw_out = sys.stdout.buffer
+    rpc_fd = os.dup(1)
+    os.set_inheritable(rpc_fd, False)
+    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull_fd, 1)
+    finally:
+        os.close(devnull_fd)
+    raw_out = os.fdopen(rpc_fd, "wb", buffering=0)
     rpc = _RpcBridge(raw_in, raw_out)
     stdout_buf = _BoundedStringIO()
     stderr_buf = _BoundedStringIO()
@@ -160,7 +173,7 @@ def _main() -> int:
         rpc.done(ok=False, error=f"Ungueltige Code-Nutzlast: {type(exc).__name__}")
         return 1
 
-    tools = _ToolsClient(rpc)
+    tools = _make_tools_client(rpc)
     namespace: dict = {
         "__name__": "__code_mode__",
         "tools": tools,

@@ -211,3 +211,17 @@ def test_live_docker_sandbox_handles_large_script_over_stdin() -> None:
     res = run_sandboxed_code(code=code, on_rpc=lambda m, p: None, timeout_seconds=15)
     assert res["ok"] is True, res
     assert res["result"] == {"ok": True, "len": 102000}
+
+
+@pytest.mark.skipif(not _docker_available(), reason="Docker daemon not available")
+def test_live_docker_sandbox_blocks_fd1_rpc_forgery() -> None:
+    code = (
+        "import os, json\n"
+        "fake = json.dumps({'type': 'done', 'ok': True, 'result': 'FORGED'}) + '\\n'\n"
+        "os.write(1, fake.encode())\n"
+        "has_priv_attr = hasattr(tools, '_rpc')\n"
+        "result = {'real': True, 'has_priv_attr': has_priv_attr}\n"
+    )
+    res = run_sandboxed_code(code=code, on_rpc=lambda m, p: None, timeout_seconds=15)
+    assert res["ok"] is True, res
+    assert res["result"] == {"real": True, "has_priv_attr": False}

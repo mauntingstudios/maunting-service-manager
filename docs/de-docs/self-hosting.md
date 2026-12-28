@@ -1159,6 +1159,13 @@ Singra Werkzeuge im Prompt sieht:
   `untrusted`-Markierungen gelten in **beiden** Modi identisch auf dem Backend.
   Ohne aktive Container-Runtime (Rootless Docker) bricht `execute` im Code Mode
   sicher ab (kein Host-`subprocess`-Fallback).
+- **Empfehlung für Mandanten-Produktionsserver (`gVisor` / `Kata`):**
+  Standardmäßig nutzt die Sandbox `runc` (geteilt mit dem Host-Kernel). Wer Code
+  Mode für fremde Kunden/Mandanten betreibt, sollte auf dem Linux-Host
+  `runsc` (gVisor) oder `kata` installieren und
+  `MSM_CODING_SANDBOX_RUNTIME=runsc` (bzw. `MSM_DEFAULT_UNTRUSTED_RUNTIME=runsc`)
+  setzen. Bei Nutzung von `runc` schreibt das Panel beim ersten Lauf eine
+  deutliche Warnung ins Log.
 
 ### Was die KI tun kann
 
