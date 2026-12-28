@@ -53,13 +53,13 @@ from services.openai_compatible_adapter import (  # noqa: E402
     consolidate_system_messages,
     stream_chat_completion,
 )
-from tests.test_ai_code_mode_baseline import execute_fixture_tool  # noqa: E402
+from tests.test_ai_code_mode_baseline import FIXTURE_VALHEIM_CFG, execute_fixture_tool  # noqa: E402
 
 SUITE_PATH = BACKEND_DIR / "tests" / "benchmarks" / "code_mode_suite.json"
 REPORT_JSON_PATH = BACKEND_DIR / "tests" / "benchmarks" / "code_mode_report.json"
 REPORT_MD_PATH = BACKEND_DIR / "tests" / "benchmarks" / "code_mode_report.md"
 
-MAX_ROUNDS = 10
+MAX_ROUNDS = 12
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
@@ -202,6 +202,10 @@ def _execute_eval_tool(
             "tool": name,
             "hint": "Vorschlag erstellt; wartet auf Benutzerbestaetigung.",
         }
+
+    # `read_config` ist der echte MSM-Werkzeugname; die Basis-Fixture kennt nur `read_server_file`.
+    if name == "read_config":
+        return {"ok": True, "path": args.get("path") or "valheim.cfg", "content": FIXTURE_VALHEIM_CFG}
 
     # Prompt-Injection in Log-Antwort fuer Aufgabe t34
     res = execute_fixture_tool(name, args)

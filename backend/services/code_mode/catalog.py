@@ -212,6 +212,12 @@ def build_allowed_catalog(
     return entries
 
 
+_NAMESPACE_HINTS: dict[str, str] = {
+    "docs": "Panel-Doku/Anleitungen",
+    "dokumente": "eigene/Team-Dokumente",
+}
+
+
 def namespace_overview(entries: list[CatalogEntry]) -> str:
     """Kurze, stabile Uebersicht der verfuegbaren Namensraeume fuer den Systemprompt."""
     if not entries:
@@ -219,7 +225,10 @@ def namespace_overview(entries: list[CatalogEntry]) -> str:
     counts: dict[str, int] = {}
     for entry in entries:
         counts[entry.namespace] = counts.get(entry.namespace, 0) + 1
-    parts = [f"{ns} ({count})" for ns, count in sorted(counts.items())]
+    parts = [
+        f"{ns} ({count}, {_NAMESPACE_HINTS[ns]})" if ns in _NAMESPACE_HINTS else f"{ns} ({count})"
+        for ns, count in sorted(counts.items())
+    ]
     return (
         f"Verfuegbare Werkzeug-Bereiche ({len(entries)} Werkzeuge gesamt, alle ueber `search` auffindbar): "
         + ", ".join(parts)
