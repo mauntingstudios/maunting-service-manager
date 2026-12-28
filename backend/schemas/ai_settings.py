@@ -255,6 +255,7 @@ class AiWorkerPolicyUpdate(BaseModel):
     max_same_tool_calls: int | None = Field(default=None, ge=2, le=1_000)
     max_polling_calls: int | None = Field(default=None, ge=2, le=1_000)
     autonomy_default_max_actions_per_hour: int | None = Field(default=None, ge=0, le=1_000)
+    tool_mode: str | None = Field(default=None, pattern="^(legacy|code_mode)$")
 
 
 class AiWorkerPolicyStatus(BaseModel):
@@ -265,6 +266,7 @@ class AiWorkerPolicyStatus(BaseModel):
     max_same_tool_calls: int
     max_polling_calls: int
     autonomy_default_max_actions_per_hour: int
+    tool_mode: str = "legacy"
     min_workers: int
     max_workers: int
     min_rounds: int

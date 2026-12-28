@@ -46,7 +46,9 @@ CODE_MODE_INSTRUCTIONS = (
 def is_code_mode_active(zustand: dict[str, Any] | None = None) -> bool:
     if isinstance(zustand, dict) and zustand.get("tool_mode") in {"legacy", "code_mode"}:
         return zustand["tool_mode"] == "code_mode"
-    return str(getattr(settings, "ai_tool_mode", "legacy") or "legacy").strip().lower() == "code_mode"
+    from services import ai_worker_limits
+
+    return ai_worker_limits.werkzeugmodus() == "code_mode"
 
 
 def build_code_mode_segment(

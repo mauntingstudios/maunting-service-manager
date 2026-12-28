@@ -745,6 +745,7 @@ def _worker_policy_status() -> AiWorkerPolicyStatus:
         max_same_tool_calls=ai_worker_limits.max_gleiche_aufrufe(),
         max_polling_calls=ai_worker_limits.max_polling_aufrufe(),
         autonomy_default_max_actions_per_hour=ai_worker_limits.autonomie_aktionen_pro_stunde(),
+        tool_mode=ai_worker_limits.werkzeugmodus(),
         min_workers=ai_worker_limits.MIN_WORKER,
         max_workers=ai_worker_limits.MAX_WORKER,
         min_rounds=ai_worker_limits.MIN_RUNDEN,
@@ -794,6 +795,8 @@ def set_worker_policy(
             ai_worker_limits.set_autonomie_aktionen_pro_stunde(
                 payload.autonomy_default_max_actions_per_hour
             )
+        if payload.tool_mode is not None:
+            ai_worker_limits.set_werkzeugmodus(payload.tool_mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Ungültiger Agenten-Deckel") from exc
 

@@ -745,6 +745,13 @@
       "pollingCallsHint": "Wie oft Status-, Log-, Datei- und Erreichbarkeitsprüfungen beim Warten wiederholt werden dürfen.",
       "autonomyActions": "Autonomer Modus: Aktionen pro Stunde",
       "autonomyActionsHint": "Standardwert für neue Autonomie-Freigaben (0 bis 1.000 Aktionen pro Stunde).",
+      "toolMode": "Werkzeugmodus (global)",
+      "toolModeHint": "Gilt panelweit für alle Nutzer. Der Betreiber legt fest, ob Singra Werkzeuge klassisch oder im Code Mode nutzt.",
+      "toolModeLegacyLabel": "Legacy (Semantisches Routing)",
+      "toolModeLegacyDesc": "Das Panel wählt passende Werkzeuge vor dem Lauf semantisch aus und legt sie direkt in den Prompt. Läuft ohne Docker-Sandbox und eignet sich als sofort einsatzbereiter Standard.",
+      "toolModeCodeLabel": "Code Mode (search + execute)",
+      "toolModeCodeDesc": "Das Modell sieht nur zwei Werkzeuge (search und execute), durchsucht selbst alle erlaubten Panel- und MCP-Werkzeuge (auch bei großen Konnektoren) und führt Python-Code in einer isolierten Offline-Docker-Sandbox aus. Das hält den Prompt-Cache stabil und spart bei großen Aufgaben spürbar Tokens und Kosten.",
+      "toolModeSecurityNote": "Sicherheit in beiden Modi identisch: Berechtigungen (RBAC), Autonomie-Modus und Bestätigungspflichten für kritische Aktionen gelten unverändert. Code Mode benötigt eine aktive Container-Runtime (Rootless Docker); ohne Container bricht execute sicher ab (kein Host-Fallback).",
       "saved": "Agenten- und Sicherheitsgrenzen gespeichert.",
       "errors": {
         "load": "Agenten- und Sicherheitsgrenzen konnten nicht geladen werden.",

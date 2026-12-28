@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import { Bot } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { aiApi, type AiWorkerPolicy } from '@/api/ai'
+import { aiApi, type AiToolMode, type AiWorkerPolicy } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
-import { Button, NumberStepper } from '@maunting/ui'
+import { Button, Dropdown, NumberStepper } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 
 type Entwurf = {
@@ -15,6 +15,7 @@ type Entwurf = {
   sameToolCalls: number
   pollingCalls: number
   autonomyActions: number
+  toolMode: AiToolMode
 }
 
 function ausPolicy(policy: AiWorkerPolicy): Entwurf {
@@ -26,6 +27,7 @@ function ausPolicy(policy: AiWorkerPolicy): Entwurf {
     sameToolCalls: policy.max_same_tool_calls,
     pollingCalls: policy.max_polling_calls,
     autonomyActions: policy.autonomy_default_max_actions_per_hour,
+    toolMode: policy.tool_mode === 'code_mode' ? 'code_mode' : 'legacy',
   }
 }
 
@@ -64,6 +66,7 @@ export function AiWorkerSettings({ canWrite }: { canWrite: boolean }) {
         max_same_tool_calls: entwurf.sameToolCalls,
         max_polling_calls: entwurf.pollingCalls,
         autonomy_default_max_actions_per_hour: entwurf.autonomyActions,
+        tool_mode: entwurf.toolMode,
       })
       setState(policy)
       setEntwurf(ausPolicy(policy))
@@ -153,6 +156,56 @@ export function AiWorkerSettings({ canWrite }: { canWrite: boolean }) {
       <p className="max-w-3xl text-sm text-on-surface-variant">
         {t('aiSettings.worker.description')}
       </p>
+
+      <div className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/40 p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="space-y-1">
+            <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+              {t('aiSettings.worker.toolMode')}
+            </span>
+            <p className="max-w-2xl text-xs text-on-surface-variant">
+              {t('aiSettings.worker.toolModeHint')}
+            </p>
+          </div>
+          <div className="w-full shrink-0 sm:w-72">
+            <Dropdown
+              value={entwurf.toolMode}
+              onValueChange={(wert) => {
+                if (wert === 'legacy' || wert === 'code_mode') {
+                  setEntwurf((jetzt) => (jetzt ? { ...jetzt, toolMode: wert } : jetzt))
+                }
+              }}
+              disabled={!canWrite || busy}
+              aria-label={t('aiSettings.worker.toolMode')}
+              options={[
+                { value: 'legacy', label: t('aiSettings.worker.toolModeLegacyLabel') },
+                { value: 'code_mode', label: t('aiSettings.worker.toolModeCodeLabel') },
+              ]}
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="rounded-lg border border-outline-variant/20 bg-surface-container/40 p-3">
+            <p className="text-xs font-semibold text-on-surface">
+              {t('aiSettings.worker.toolModeLegacyLabel')}
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-on-surface-variant">
+              {t('aiSettings.worker.toolModeLegacyDesc')}
+            </p>
+          </div>
+          <div className="rounded-lg border border-outline-variant/20 bg-surface-container/40 p-3">
+            <p className="text-xs font-semibold text-on-surface">
+              {t('aiSettings.worker.toolModeCodeLabel')}
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-on-surface-variant">
+              {t('aiSettings.worker.toolModeCodeDesc')}
+            </p>
+          </div>
+        </div>
+        <p className="text-xs text-on-surface-variant">
+          {t('aiSettings.worker.toolModeSecurityNote')}
+        </p>
+      </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {felder.map((feld) => (

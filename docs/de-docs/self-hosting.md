@@ -1135,6 +1135,31 @@ installiertes Panel hat keinen KI-Anbieter und alle Rollenkontingente stehen auf
 0 — die KI ist damit aus, bis ein Betreiber sie unter *Einstellungen → KI*
 einrichtet.
 
+### Werkzeugmodus: Legacy vs. Code Mode (globaler Betreiberschalter)
+
+Unter *Einstellungen → KI → Agenten- und Sicherheitsgrenzen* (bzw. per
+`MSM_AI_TOOL_MODE=legacy|code_mode`) legt der Betreiber **panelweit** fest, wie
+Singra Werkzeuge im Prompt sieht:
+
+- **Legacy (Semantisches Routing, Standard):** Das Panel wählt passende
+  Werkzeuge vor dem Lauf semantisch aus und legt ihre Schemas direkt in den
+  Prompt. Läuft ohne Docker-Sandbox und funktioniert sofort auf jeder
+  Installation.
+- **Code Mode (`search` + `execute`):** Das Modell sieht im Kontext nur zwei
+  Werkzeuge (`search` und `execute`). Es sucht erlaubte Panel- und MCP-Werkzeuge
+  (inkl. großer Remote-Konnektoren ohne das alte 8-Tool-Limit je Server) selbst
+  nach und führt kurzen Python-Code in einer isolierten Offline-Docker-Sandbox
+  aus (`network_mode="none"`, `read_only=True`, `user=65534:65534`,
+  `cap_drop=["ALL"]`, `no-new-privileges`, OCI-`seccomp`, keine Host-Volumes,
+  keine Secrets). Das hält den Prompt-Cache stabil (in Messungen über 90 %
+  Cache-Treffer) und senkt bei langen Multi-Step- und Programmieraufgaben
+  deutlich Token-Verbrauch und Kosten.
+- **Sicherheitsgrenzen:** Berechtigungen (RBAC), der autonome Modus,
+  Bestätigungspflichten (`always_confirm`), Secret-Schwärzung und
+  `untrusted`-Markierungen gelten in **beiden** Modi identisch auf dem Backend.
+  Ohne aktive Container-Runtime (Rootless Docker) bricht `execute` im Code Mode
+  sicher ab (kein Host-`subprocess`-Fallback).
+
 ### Was die KI tun kann
 
 Die KI ruft ausschließlich vorhandene MSM-Funktionen auf; es gibt keine freie

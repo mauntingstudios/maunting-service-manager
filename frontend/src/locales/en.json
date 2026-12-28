@@ -745,6 +745,13 @@
       "pollingCallsHint": "How often status, log, file and reachability checks may repeat while waiting.",
       "autonomyActions": "Autonomous mode: actions per hour",
       "autonomyActionsHint": "Default cap for new autonomy grants (0 to 1,000 actions per hour).",
+      "toolMode": "Tool mode (global)",
+      "toolModeHint": "Applies panel-wide to all users. Operators choose whether Singra uses classic tool routing or Code Mode.",
+      "toolModeLegacyLabel": "Legacy (Semantic routing)",
+      "toolModeLegacyDesc": "The panel selects relevant tools semantically before each run and places them directly in the prompt. Runs without a Docker sandbox and works immediately as the default.",
+      "toolModeCodeLabel": "Code Mode (search + execute)",
+      "toolModeCodeDesc": "The model only sees two tools (search and execute), discovers all allowed panel and MCP tools itself (including large connectors), and runs Python code inside an isolated offline Docker sandbox. This keeps the prompt cache stable and reduces token cost on long tasks.",
+      "toolModeSecurityNote": "Security stays identical in both modes: RBAC permissions, autonomy mode, and confirmations for critical actions remain enforced server-side. Code Mode requires an active container runtime (rootless Docker) and fails closed without it.",
       "saved": "Agent and safety limits saved.",
       "errors": {
         "load": "Agent and safety limits could not be loaded.",

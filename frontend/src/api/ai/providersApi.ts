@@ -202,6 +202,7 @@ export const providersApi = {
       max_same_tool_calls?: number
       max_polling_calls?: number
       autonomy_default_max_actions_per_hour?: number
+      tool_mode?: 'legacy' | 'code_mode'
     },
     roundsPerWorker?: number,
   ) =>

@@ -474,6 +474,8 @@ export interface AiTaskWrite {
 }
 
 /** Zentrale Betreiber-Deckel fuer Worker, Agenten-Loops und Autonomie. */
+export type AiToolMode = 'legacy' | 'code_mode'
+
 export interface AiWorkerPolicy {
   max_parallel_workers: number
   rounds_per_worker: number
@@ -482,6 +484,7 @@ export interface AiWorkerPolicy {
   max_same_tool_calls: number
   max_polling_calls: number
   autonomy_default_max_actions_per_hour: number
+  tool_mode?: AiToolMode
   min_workers: number
   max_workers: number
   min_rounds: number

@@ -161,3 +161,34 @@ def set_autonomie_aktionen_pro_stunde(wert: int) -> int:
         MIN_AUTONOMIE_AKTIONEN,
         MAX_AUTONOMIE_AKTIONEN,
     )
+
+
+TOOL_MODE_KEY = "ai_tool_mode"
+ALLOWED_TOOL_MODES = ("legacy", "code_mode")
+STANDARD_TOOL_MODE = "legacy"
+
+
+def werkzeugmodus() -> str:
+    """Globaler Betreiberschalter: ``legacy`` (semantisches Routing) oder ``code_mode``."""
+    try:
+        from config import settings
+        from services.panel_settings_service import PanelSettingsService
+
+        roh = (PanelSettingsService.get(TOOL_MODE_KEY, "") or "").strip().lower()
+        if roh in ALLOWED_TOOL_MODES:
+            return roh
+        fallback = str(getattr(settings, "ai_tool_mode", STANDARD_TOOL_MODE) or STANDARD_TOOL_MODE).strip().lower()
+        return fallback if fallback in ALLOWED_TOOL_MODES else STANDARD_TOOL_MODE
+    except Exception as exc:
+        logger.warning("Werkzeugmodus %s nicht lesbar error=%s", TOOL_MODE_KEY, type(exc).__name__)
+        return STANDARD_TOOL_MODE
+
+
+def set_werkzeugmodus(wert: str) -> str:
+    modus = (wert or "").strip().lower()
+    if modus not in ALLOWED_TOOL_MODES:
+        raise ValueError("Werkzeugmodus muss 'legacy' oder 'code_mode' sein")
+    from services.panel_settings_service import PanelSettingsService
+
+    PanelSettingsService.set(TOOL_MODE_KEY, modus)
+    return modus
