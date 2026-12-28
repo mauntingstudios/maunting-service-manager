@@ -83,7 +83,8 @@ EXECUTE_TOOL_DEF: dict[str, Any] = {
     "function": {
         "name": "execute",
         "description": (
-            "Fuehrt Python-Code in einer isolierten Offline-Sandbox ohne Host-Zugriff aus. "
+            "Fuehrt synchronen Python-Code (KEIN JavaScript, kein `const`/`await`) in einer "
+            "isolierten Offline-Sandbox ohne Host-Zugriff aus. "
             "Verfuegbar sind `tools.search(query, limit=None, offset=0, namespace=None)` und "
             "`tools.call(name, args)` (auch als `search(...)` und `call(...)`). "
             "Setze `result = ...` oder definiere `main()` und gib nur das verdichtete "
