@@ -240,17 +240,45 @@ async def _segment_katalog_und_modell_vorbereiten(
     zustand: dict,
     provider_messages: list[dict],
     run_id: str,
+    user_id: int | None = None,
+    code_mode_sink: list | None = None,
 ):
     """Schneidet Katalog & Budget zu, ergaenzt Werkzeugverzeichnis und waehlt das Modell."""
-    tools, cache_marke, kontextgrenze, denken, denkstufe = await ai_stream._werkzeuge_und_grenze(
-        client=client,
-        vorbereitung=vorbereitung,
-        guardian=guardian,
-        aufgabe=aufgabe,
-        rolle=rolle,
-        herkunft=herkunft,
-        zustand=zustand,
-    )
+    from services.code_mode.engine_hook import build_code_mode_segment, is_code_mode_active
+
+    code_mode_index: str | None = None
+    if is_code_mode_active(zustand) and user_id is not None:
+        tools, cm_entries, code_mode_index = build_code_mode_segment(
+            user_id=user_id,
+            vorbereitung=vorbereitung,
+            guardian=guardian,
+            aufgabe=aufgabe,
+            rolle=rolle,
+            herkunft=herkunft,
+            zustand=zustand,
+        )
+        if code_mode_sink is not None:
+            code_mode_sink.clear()
+            code_mode_sink.extend(cm_entries)
+        cache_marke, kontextgrenze, denken, denkstufe = (
+            await ai_stream._modellfaehigkeiten_und_kontextgrenze(
+                client=client,
+                vorbereitung=vorbereitung,
+                tools=tools,
+                rolle=rolle,
+                zustand=zustand,
+            )
+        )
+    else:
+        tools, cache_marke, kontextgrenze, denken, denkstufe = await ai_stream._werkzeuge_und_grenze(
+            client=client,
+            vorbereitung=vorbereitung,
+            guardian=guardian,
+            aufgabe=aufgabe,
+            rolle=rolle,
+            herkunft=herkunft,
+            zustand=zustand,
+        )
     angebotene_werkzeuge = frozenset(
         name
         for tool in tools
@@ -262,9 +290,12 @@ async def _segment_katalog_und_modell_vorbereiten(
     # hinter dem Prompt. Der Prompt selbst bleibt byteweise statisch, und
     # die Liste haengt an den Rechten dieses Laufs — zwei Laeufe mit
     # denselben Rechten bekommen dieselbe Liste in derselben Reihenfolge.
-    from services.ai_prompt import werkzeug_index
+    if code_mode_index is not None:
+        index = code_mode_index
+    else:
+        from services.ai_prompt import werkzeug_index
 
-    index = werkzeug_index(angebotene_werkzeuge)
+        index = werkzeug_index(angebotene_werkzeuge)
     schon_da = any(
         isinstance(nachricht, dict)
         and isinstance(nachricht.get("content"), str)
@@ -943,6 +974,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
         runden_thoughts_beginn = 0
         current_usage = usage
         signaturen: dict[str, int] = dict(zustand.get("tool_signatures") or {})
+        code_mode_catalog: list = []
 
         while True:
             try:
@@ -967,6 +999,8 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         zustand=zustand,
                         provider_messages=provider_messages,
                         run_id=run_id,
+                        user_id=user_id,
+                        code_mode_sink=code_mode_catalog,
                     )
                     segment_prepared = True
                 frueh_schloss = asyncio.Semaphore(ai_stream._werkzeug_nebenlaeufigkeit())
@@ -1111,6 +1145,85 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 break
 
             rundentext = "".join(chunks[rundenbeginn:])
+
+            from services.code_mode.engine_hook import (
+                execute_code_mode_round,
+                is_code_mode_active,
+            )
+
+            if is_code_mode_active(zustand):
+                await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
+                cm_res = await execute_code_mode_round(
+                    run_id=run_id,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    herkunft=herkunft,
+                    rolle=rolle,
+                    guardian=guardian,
+                    aufgabe=aufgabe,
+                    catalog=code_mode_catalog,
+                    rundenaufrufe=list(current_usage.tool_calls),
+                    rundentext=rundentext,
+                    provider_messages=provider_messages,
+                    zustand=zustand,
+                )
+                if cm_res.geparkt:
+                    geparkt = True
+                    break
+                if cm_res.pending_questions:
+                    q_usage = StreamUsage()
+                    q_usage.tool_calls = [
+                        type("_CmCall", (), q)() for q in cm_res.pending_questions
+                    ]
+                    fragen = ai_stream._fragen_behandeln(
+                        current_usage=q_usage,
+                        run_id=run_id,
+                        user_id=user_id,
+                        rolle=rolle,
+                        provider_messages=provider_messages,
+                        zustand=zustand,
+                        rundentext=rundentext,
+                        rundendeckel=rundendeckel,
+                    )
+                    if fragen is not None and fragen.signal == "parken":
+                        gestellte_frage = fragen.frage
+                        break
+                if cm_res.pending_wake is not None:
+                    w_usage = StreamUsage()
+                    w_usage.tool_calls = [type("_CmCall", (), cm_res.pending_wake)()]
+                    warten = ai_stream._warten_behandeln(
+                        current_usage=w_usage,
+                        rolle=rolle,
+                        run_id=run_id,
+                        provider_messages=provider_messages,
+                        zustand=zustand,
+                        rundentext=rundentext,
+                        rundendeckel=rundendeckel,
+                    )
+                    if warten is not None and warten.signal == "parken":
+                        wecker = warten.wake_at
+                        break
+                if cm_res.pending_desktop_calls:
+                    d_usage = StreamUsage()
+                    d_usage.tool_calls = [
+                        type("_CmCall", (), d)() for d in cm_res.pending_desktop_calls
+                    ]
+                    desktop_frist, _ = ai_stream._desktop_behandeln(
+                        current_usage=d_usage,
+                        run_id=run_id,
+                        user_id=user_id,
+                        herkunft=herkunft,
+                        provider_messages=provider_messages,
+                        zustand=zustand,
+                        rundentext=rundentext,
+                        rundendeckel=rundendeckel,
+                    )
+                    if desktop_frist is not None:
+                        wecker = desktop_frist
+                        parkgrund = "desktop_jobs"
+                        break
+                current_usage = StreamUsage()
+                continue
 
             # Ein einziger, einheitlicher Pfad fuer kaputte Tool-Aufrufe
             # (fehlender Name, ungueltiges JSON, kein Objekt) und unbekannte

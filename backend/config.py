@@ -273,6 +273,11 @@ class Settings(BaseSettings):
     coding_sandbox_nano_cpus: int = 1_000_000_000
     coding_sandbox_pids_limit: int = 128
 
+    # Tool exposure mode for Singra AI: "legacy" (semantic routing + find_tools)
+    # or "code_mode" (only 2 tools: `search` + `execute` inside isolated Docker sandbox).
+    ai_tool_mode: str = "legacy"
+    code_mode_timeout_seconds: float = 30.0
+
     # Enforce strict node RAM/disk capacity ceilings on provisioning/update (409 on overbook)
     strict_resource_capacity_guard: bool = False
     default_container_disk_limit_gb: int = 20

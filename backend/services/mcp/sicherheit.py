@@ -19,8 +19,10 @@ MAX_ANTWORT_BYTES = 1024 * 1024
 #: Groesste Werkzeugbeschreibung, die in den Prompt darf.
 MAX_SCHEMA_BYTES = 64 * 1024
 
-#: Hoechstens so viele Werkzeuge eines Servers werden angeboten.
-MAX_WERKZEUGE_JE_SERVER = 8
+#: Hoechstens so viele Werkzeuge eines Servers werden beim Einlesen uebernommen.
+#: Angeglichen an `entdeckung.MAX_WERKZEUGE` (128), damit grosse Remote-MCP-Server
+#: im Code Mode nicht auf 8 Werkzeuge abgeschnitten werden.
+MAX_WERKZEUGE_JE_SERVER = 128
 
 _ERLAUBTE_SCHEMATA = {"https"}
 

@@ -1,0 +1,165 @@
+"""Sicherheits- und Vertrags-Tests fuer MSM Code Mode (`search` + `execute`)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from services.code_mode import (  # noqa: E402
+    CODE_MODE_TOOL_DEFS,
+    CODE_MODE_TOOL_NAMES,
+    CatalogEntry,
+    namespace_overview,
+    search_catalog,
+)
+from services.code_mode.runner import (  # noqa: E402
+    _validate_rpc_message,
+    run_sandboxed_code,
+)
+from services.mcp import sicherheit as mcp_sicherheit  # noqa: E402
+
+
+def _docker_available() -> bool:
+    try:
+        from services import docker_service
+
+        client, err = docker_service._client_or_error()
+        return err is None and client is not None
+    except Exception:
+        return False
+
+
+def test_code_mode_exposes_exactly_two_tools() -> None:
+    names = {t["function"]["name"] for t in CODE_MODE_TOOL_DEFS}
+    assert len(CODE_MODE_TOOL_DEFS) == 2
+    assert names == CODE_MODE_TOOL_NAMES == {"search", "execute"}
+
+
+def test_mcp_per_server_discovery_cap_lifted_above_eight() -> None:
+    assert mcp_sicherheit.MAX_WERKZEUGE_JE_SERVER >= 128
+
+
+def test_search_catalog_handles_large_mcp_server_without_eight_tool_cap() -> None:
+    entries = [
+        CatalogEntry(
+            name=f"mcp_42_action_{i:02d}",
+            namespace="mcp.42",
+            mode="read" if i % 2 == 0 else "always_confirm",
+            description=f"GitHub PR operation {i:02d} fuer Pull Requests",
+            parameters={"type": "object", "properties": {"id": {"type": "integer"}}},
+            schema={
+                "type": "function",
+                "function": {
+                    "name": f"mcp_42_action_{i:02d}",
+                    "description": f"GitHub PR operation {i:02d} fuer Pull Requests",
+                    "parameters": {"type": "object", "properties": {"id": {"type": "integer"}}},
+                },
+            },
+            is_mcp=True,
+        )
+        for i in range(25)
+    ]
+    res_page1 = search_catalog(entries, "*", limit=10, offset=0)
+    res_page2 = search_catalog(entries, "*", limit=10, offset=10)
+    res_page3 = search_catalog(entries, "*", limit=10, offset=20)
+    assert res_page1["total"] == 25
+    assert len(res_page1["tools"]) == 10
+    assert len(res_page2["tools"]) == 10
+    assert len(res_page3["tools"]) == 5
+    seen = {t["name"] for t in res_page1["tools"] + res_page2["tools"] + res_page3["tools"]}
+    assert len(seen) == 25
+    assert "mcp.42 (25)" in namespace_overview(entries)
+
+
+def test_rpc_validator_enforces_strict_allowlist() -> None:
+    assert _validate_rpc_message({"type": "done", "ok": True})[0] == "done"
+    assert _validate_rpc_message({"type": "rpc", "id": 1, "method": "tool.search", "params": {"query": "x"}})[0] == "rpc"
+    assert _validate_rpc_message({"type": "rpc", "id": 2, "method": "tool.call", "params": {"name": "a", "arguments": {}}})[0] == "rpc"
+    # Unbekannte Methode
+    assert _validate_rpc_message({"type": "rpc", "id": 3, "method": "os.exec", "params": {}})[0] == "invalid_method"
+    # Zusatzfelder
+    assert _validate_rpc_message({"type": "rpc", "id": 4, "method": "tool.call", "params": {"name": "a", "extra": 1}})[0] == "invalid_params"
+    # Bool als ID abgelehnt
+    assert _validate_rpc_message({"type": "rpc", "id": True, "method": "tool.search", "params": {"query": "x"}})[0] is None
+
+
+def test_sandbox_fails_closed_when_docker_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services import docker_service
+
+    monkeypatch.setattr(
+        docker_service,
+        "_client_or_error",
+        lambda: (None, {"ok": False, "error": "docker down"}),
+    )
+    res = run_sandboxed_code(code="result = 1 + 1", on_rpc=lambda m, p: None)
+    assert res["ok"] is False
+    assert res.get("sandbox_unavailable") is True
+
+
+def test_sandbox_rejects_empty_and_oversized_code() -> None:
+    assert run_sandboxed_code(code="   ", on_rpc=lambda m, p: None)["ok"] is False
+    assert run_sandboxed_code(code="x = 1\n" * 40_000, on_rpc=lambda m, p: None)["ok"] is False
+
+
+@pytest.mark.skipif(not _docker_available(), reason="Docker daemon not available")
+def test_live_docker_sandbox_rpc_and_isolation() -> None:
+    seen_calls: list[tuple[str, dict]] = []
+
+    def _on_rpc(method: str, params: dict):
+        seen_calls.append((method, params))
+        if method == "tool.search":
+            return {"ok": True, "tools": [{"name": "list_my_servers", "mode": "read"}]}
+        if method == "tool.call" and params.get("name") == "list_my_servers":
+            return {
+                "ok": True,
+                "servers": [
+                    {"id": "srv-1", "cpu": 81.2},
+                    {"id": "srv-2", "cpu": 12.5},
+                ],
+            }
+        raise RuntimeError(f"blocked: {method}")
+
+    code = (
+        "import os, socket\n"
+        "print('noise that must not break NDJSON rpc')\n"
+        "found = tools.search('server')\n"
+        "data = tools.call('list_my_servers', {})\n"
+        "hot = [s['id'] for s in data['servers'] if s['cpu'] > 50]\n"
+        "has_secrets = any(k.startswith('MSM_') or 'OPENROUTER' in k or 'SECRET' in k or 'DATABASE_URL' in k or 'API_KEY' in k for k in os.environ)\n"
+        "uid = os.getuid()\n"
+        "ro_blocked = False\n"
+        "try:\n"
+        "    open('/escape_test', 'w').write('x')\n"
+        "except OSError:\n"
+        "    ro_blocked = True\n"
+        "net_blocked = False\n"
+        "try:\n"
+        "    socket.create_connection(('1.1.1.1', 443), timeout=1)\n"
+        "except OSError:\n"
+        "    net_blocked = True\n"
+        "result = {'hot': hot, 'has_secrets': has_secrets, 'uid': uid, 'ro_blocked': ro_blocked, 'net_blocked': net_blocked, 'found': len(found['tools'])}\n"
+    )
+    res = run_sandboxed_code(code=code, on_rpc=_on_rpc, timeout_seconds=25)
+    assert res["ok"] is True, res
+    assert res["result"]["hot"] == ["srv-1"]
+    assert res["result"]["has_secrets"] is False
+    assert res["result"]["uid"] == 65534
+    assert res["result"]["ro_blocked"] is True
+    assert res["result"]["net_blocked"] is True
+    assert res["result"]["found"] == 1
+    assert "noise that must not break NDJSON rpc" in res["stdout"]
+    assert [m for m, _ in seen_calls] == ["tool.search", "tool.call"]
+
+
+@pytest.mark.skipif(not _docker_available(), reason="Docker daemon not available")
+def test_live_docker_sandbox_timeout_kills_infinite_loop() -> None:
+    res = run_sandboxed_code(code="while True:\n    pass\n", on_rpc=lambda m, p: None, timeout_seconds=3)
+    assert res["ok"] is False
+    assert "Zeitueberschreitung" in str(res.get("error") or "")
