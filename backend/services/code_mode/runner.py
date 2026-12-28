@@ -23,6 +23,7 @@ from typing import Any, Callable
 from config import settings
 from services import docker_service
 from services.ai_redaction import redact_sensitive_text
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -165,18 +166,207 @@ def _validate_rpc_message(msg: Any) -> tuple[str | None, Any, str | None, dict[s
     return "rpc", req_id, method, params
 
 
+def _resolve_local_agent_client() -> Any | None:
+    """Liefert einen `NodeClient` fuer den lokalen `msm-agent`, falls in der DB konfiguriert."""
+    try:
+        from database import SessionLocal
+        from services.node_service import client_for_node, get_local_node
+
+        with SessionLocal() as db:
+            node = get_local_node(db)
+            if node is None:
+                return None
+            return client_for_node(node, skip_offline_check=True)
+    except Exception as exc:
+        logger.debug("Lokaler msm-agent konnte nicht aufgeloest werden: %s", type(exc).__name__)
+        return None
+
+
+def _run_via_local_agent(
+    agent_client: Any,
+    *,
+    code: str,
+    image: str,
+    runtime: str | None,
+    timeout: float,
+    mem_limit: str,
+    pids_limit: int,
+    nano_cpus: int,
+    on_rpc: Callable[[str, dict[str, Any]], Any],
+) -> dict[str, Any]:
+    """Fuehrt Code Mode isoliert ueber den lokalen `msm-agent`-WebSocket aus."""
+    try:
+        from websockets.sync.client import connect as ws_connect
+    except ImportError:
+        return {
+            "ok": False,
+            "result": None,
+            "stdout": "",
+            "error": "Code-Mode-Sandbox nicht verfuegbar (WebSocket-Client fehlt).",
+            "sandbox_unavailable": True,
+        }
+
+    ws_url = agent_client._ws_url("/containers/code-mode/ws")
+    parsed = urlparse(ws_url)
+    ssl_opt = None
+    if parsed.scheme == "wss":
+        verify = agent_client._verify()
+        if verify is not True and verify is not False:
+            ssl_opt = verify
+
+    headers = agent_client._headers()
+    deadline = time.monotonic() + timeout + 10.0
+    init_frame = json.dumps(
+        {
+            "type": "init",
+            "entry_source": _SANDBOX_ENTRY_SOURCE,
+            "code": code,
+            "image": image,
+            "timeout_seconds": timeout,
+            "mem_limit": mem_limit,
+            "pids_limit": pids_limit,
+            "nano_cpus": nano_cpus,
+            "runtime": runtime,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+    try:
+        with ws_connect(
+            ws_url,
+            additional_headers=headers,
+            ssl=ssl_opt,
+            open_timeout=5.0,
+            close_timeout=3.0,
+            max_size=MAX_RPC_FRAME_BYTES,
+        ) as ws:
+            ws.send(init_frame)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {
+                        "ok": False,
+                        "result": None,
+                        "stdout": "",
+                        "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
+                    }
+                raw = ws.recv(timeout=remaining)
+                if not isinstance(raw, str):
+                    raw = raw.decode("utf-8", errors="replace")
+                if len(raw.encode("utf-8")) > MAX_RPC_FRAME_BYTES:
+                    return {
+                        "ok": False,
+                        "result": None,
+                        "stdout": "",
+                        "error": "Sandbox-Ausgabe ueberschreitet Frame-Limit.",
+                    }
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+
+                kind, req_id, method, params = _validate_rpc_message(msg)
+                if kind == "done":
+                    out_err = msg.get("error")
+                    resp: dict[str, Any] = {
+                        "ok": bool(msg.get("ok")),
+                        "result": msg.get("result"),
+                        "stdout": str(msg.get("stdout") or "")[:MAX_OUTPUT_CHARS],
+                    }
+                    if out_err:
+                        resp["error"] = redact_sensitive_text(str(out_err))[:4000]
+                    if msg.get("sandbox_unavailable"):
+                        resp["sandbox_unavailable"] = True
+                    return resp
+                if kind == "invalid_method":
+                    ws.send(json.dumps({"type": "rpc_response", "id": req_id, "error": f"Nicht erlaubte RPC-Methode: {method}"}))
+                    continue
+                if kind == "invalid_params":
+                    ws.send(json.dumps({"type": "rpc_response", "id": req_id, "error": f"Ungueltige RPC-Parameter fuer: {method}"}))
+                    continue
+                if kind == "rpc" and req_id is not None and method is not None and params is not None:
+                    try:
+                        rpc_result = on_rpc(method, params)
+                        encoded = json.dumps(
+                            {"type": "rpc_response", "id": req_id, "result": rpc_result},
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                            allow_nan=False,
+                        )
+                        if len(encoded.encode("utf-8")) > MAX_RPC_FRAME_BYTES:
+                            encoded = json.dumps(
+                                {"type": "rpc_response", "id": req_id, "error": "RPC-Antwort ueberschreitet Frame-Limit"}
+                            )
+                        ws.send(encoded)
+                    except Exception as rpc_exc:
+                        ws.send(
+                            json.dumps(
+                                {
+                                    "type": "rpc_response",
+                                    "id": req_id,
+                                    "error": redact_sensitive_text(str(rpc_exc))[:500],
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+    except TimeoutError:
+        return {
+            "ok": False,
+            "result": None,
+            "stdout": "",
+            "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
+        }
+    except Exception as exc:
+        logger.warning("Code-Mode-Sandbox via msm-agent fehlgeschlagen: %s", type(exc).__name__)
+        return {
+            "ok": False,
+            "result": None,
+            "stdout": "",
+            "error": "Code-Mode-Sandbox nicht verfuegbar (msm-agent nicht erreichbar oder veraltet).",
+            "sandbox_unavailable": True,
+        }
+
+
 def run_sandboxed_code(
     *,
     code: str,
     on_rpc: Callable[[str, dict[str, Any]], Any],
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """Fuehrt Python-Code in einem isolierten Docker-Container mit strengem NDJSON-RPC aus."""
+    """Fuehrt Python-Code in einem isolierten Docker-Container mit strengem NDJSON-RPC aus.
+
+    Unter 3-User-Isolation (`msm` / `msm-agent` / `msm-docker`) wird der Container
+    ausschliesslich ueber den lokalen `msm-agent`-WebSocket gestartet.
+    """
     code_bytes = (code or "").encode("utf-8")
     if not code_bytes.strip():
         return {"ok": False, "result": None, "stdout": "", "error": "Code darf nicht leer sein."}
     if len(code_bytes) > MAX_CODE_BYTES:
         return {"ok": False, "result": None, "stdout": "", "error": "Code ueberschreitet die Maximalgroesse."}
+
+    image = _sandbox_image()
+    timeout = max(MIN_TIMEOUT_SECONDS, min(float(timeout_seconds or DEFAULT_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS))
+    eff_mem = str(getattr(settings, "coding_sandbox_mem_limit", "256m") or "256m")
+    eff_pids = min(max(16, int(getattr(settings, "coding_sandbox_pids_limit", 64) or 64)), 256)
+    eff_nano_cpus = int(getattr(settings, "coding_sandbox_nano_cpus", 1_000_000_000))
+
+    # Produktive 3-User-Isolation: wenn ein lokaler msm-agent registriert ist,
+    # MUSS die Sandbox ueber ihn laufen (Fail-Closed, kein Fallback auf lokalen Socket).
+    agent_client = _resolve_local_agent_client()
+    if agent_client is not None:
+        return _run_via_local_agent(
+            agent_client,
+            code=code,
+            image=image,
+            runtime=_sandbox_runtime(),
+            timeout=timeout,
+            mem_limit=eff_mem,
+            pids_limit=eff_pids,
+            nano_cpus=eff_nano_cpus,
+            on_rpc=on_rpc,
+        )
 
     client, err = docker_service._client_or_error()
     if err or client is None:
@@ -190,12 +380,8 @@ def run_sandboxed_code(
             "sandbox_unavailable": True,
         }
 
-    image = _sandbox_image()
     validated_rt = _detect_preferred_runtime(client)
     _warn_if_shared_kernel_runtime(validated_rt)
-    timeout = max(MIN_TIMEOUT_SECONDS, min(float(timeout_seconds or DEFAULT_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS))
-    eff_mem = str(getattr(settings, "coding_sandbox_mem_limit", "256m") or "256m")
-    eff_pids = min(max(16, int(getattr(settings, "coding_sandbox_pids_limit", 64) or 64)), 256)
 
     kwargs: dict[str, Any] = {
         "image": image,

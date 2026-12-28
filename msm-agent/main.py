@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from config import settings
-from routers import backup, console, containers, files, guardian, health, metrics, postgres, runtime, sources
+from routers import backup, code_mode, console, containers, files, guardian, health, metrics, postgres, runtime, sources
 from services import file_service
 
 # ── Logging (never log Authorization / tokens / env secrets) ──
@@ -152,6 +152,7 @@ app.add_middleware(BearerAuthMiddleware)
 
 app.include_router(health.router)
 app.include_router(containers.router)
+app.include_router(code_mode.router)
 app.include_router(guardian.router)
 app.include_router(files.router)
 app.include_router(metrics.router)
