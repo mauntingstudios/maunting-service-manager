@@ -257,6 +257,38 @@ def nachrichten_uebersetzen(messages: list[dict[str, Any]]) -> list[dict[str, An
             for datei in dateien:
                 teile.append(datei)
             eingabe.append({"role": rolle, "content": teile})
+
+    # Jeder `function_call` im Verlauf braucht ein passendes `function_call_output`,
+    # sonst lehnt OpenAI Responses die ganze Runde mit `No tool output found for
+    # function call ...` ab (z. B. nach Abbruch, Neustart oder Rundenlimit).
+    # Verwaiste `function_call_output`-Eintraege bleiben bewusst erhalten, weil
+    # `nachrichten_fuer_fortsetzung` nur die neuen Outputs sendet.
+    vorhandene_outputs = {
+        eintrag.get("call_id")
+        for eintrag in eingabe
+        if eintrag.get("type") == "function_call_output" and eintrag.get("call_id")
+    }
+    fehlende_call_ids: list[str] = []
+    for eintrag in eingabe:
+        if eintrag.get("type") == "function_call":
+            cid = eintrag.get("call_id")
+            if cid and cid not in vorhandene_outputs and cid not in fehlende_call_ids:
+                fehlende_call_ids.append(str(cid))
+    if fehlende_call_ids:
+        gefixt: list[dict[str, Any]] = []
+        eingefuegt: set[str] = set()
+        for eintrag in eingabe:
+            gefixt.append(eintrag)
+            if eintrag.get("type") == "function_call":
+                cid = str(eintrag.get("call_id") or "")
+                if cid in fehlende_call_ids and cid not in eingefuegt:
+                    eingefuegt.add(cid)
+                    gefixt.append({
+                        "type": "function_call_output",
+                        "call_id": cid,
+                        "output": '{"ok":false,"error":"Tool-Aufruf abgebrochen oder ohne Ergebnis."}',
+                    })
+        return gefixt
     return eingabe
 
 

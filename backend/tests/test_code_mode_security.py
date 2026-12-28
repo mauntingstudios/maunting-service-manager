@@ -246,3 +246,22 @@ def test_runner_auto_detects_gvisor_runsc_runtime(monkeypatch: pytest.MonkeyPatc
             return {"Runtimes": {"runc": {}}}
 
     assert runner._detect_preferred_runtime(_FakeRuncOnly()) is None
+
+
+def test_openai_responses_pairs_dangling_function_call() -> None:
+    from services.openai_responses_adapter import nachrichten_uebersetzen
+
+    msgs = [
+        {"role": "user", "content": "Termin eintragen"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call_missing", "type": "function", "function": {"name": "execute", "arguments": "{}"}},
+            ],
+        },
+        {"role": "user", "content": "Und?"},
+    ]
+    translated = nachrichten_uebersetzen(msgs)
+    outputs = [x for x in translated if x.get("type") == "function_call_output" and x.get("call_id") == "call_missing"]
+    assert len(outputs) == 1

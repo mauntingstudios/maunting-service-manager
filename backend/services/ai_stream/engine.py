@@ -1158,6 +1158,17 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
             if is_code_mode_active(zustand):
                 await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
                 if not ai_stream._runde_zaehlen(zustand, rundendeckel):
+                    from services.ai_stream.read_tools import _aufrufnachricht
+
+                    provider_messages.append(_aufrufnachricht(list(current_usage.tool_calls), rundentext))
+                    for _c in current_usage.tool_calls:
+                        _cid = str(getattr(_c, "id", "") or "")
+                        if _cid:
+                            provider_messages.append({
+                                "role": "tool",
+                                "tool_call_id": _cid,
+                                "content": '{"ok":false,"error":"Rundenbudget erschoepft — bitte fasse den aktuellen Stand zusammen."}',
+                            })
                     budget_erschoepft = True
                     letzte_runde = True
                     current_usage = StreamUsage()
