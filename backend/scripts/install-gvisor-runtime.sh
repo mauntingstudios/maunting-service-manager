@@ -22,33 +22,52 @@ case "$ARCH" in
         ;;
 esac
 
-# 1. Binary installieren (SHA-512-geprueft vom offiziellen Google-gVisor-Release-Host).
-if ! command -v runsc >/dev/null 2>&1 || ! command -v containerd-shim-runsc-v1 >/dev/null 2>&1; then
-    TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
-    BASE_URL="https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}"
-    echo "gVisor: Lade runsc fuer ${ARCH}..."
-    if ! (
-        cd "$TMP_DIR" &&
-        curl -fsSL --retry 2 --max-time 60 -O "${BASE_URL}/runsc" &&
-        curl -fsSL --retry 2 --max-time 60 -O "${BASE_URL}/runsc.sha512" &&
-        curl -fsSL --retry 2 --max-time 60 -O "${BASE_URL}/containerd-shim-runsc-v1" &&
-        curl -fsSL --retry 2 --max-time 60 -O "${BASE_URL}/containerd-shim-runsc-v1.sha512" &&
-        sha512sum -c runsc.sha512 -c containerd-shim-runsc-v1.sha512 &&
-        chmod 0755 runsc containerd-shim-runsc-v1 &&
-        mv -f runsc containerd-shim-runsc-v1 /usr/local/bin/
-    ); then
-        echo "gVisor: WARNUNG — Download oder SHA-512-Pruefung fehlgeschlagen. Code Mode nutzt weiter die gehaertete runc-Sandbox." >&2
+# 1. Binary installieren: offizielles APT-Repo (Debian/Ubuntu), sonst gvisor.tar.zstd (SHA-512-geprueft).
+if ! command -v runsc >/dev/null 2>&1; then
+    INSTALLED=false
+    if command -v apt-get >/dev/null 2>&1 && command -v gpg >/dev/null 2>&1; then
+        echo "gVisor: Installiere runsc ueber offizielles gVisor-APT-Repository..."
+        if curl -fsSL --retry 2 --max-time 30 https://gvisor.dev/archive.key \
+            | gpg --dearmor --yes -o /usr/share/keyrings/gvisor-archive-keyring.gpg 2>/dev/null; then
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+                > /etc/apt/sources.list.d/gvisor.list
+            if apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq runsc >/dev/null 2>&1; then
+                INSTALLED=true
+            fi
+        fi
+    fi
+
+    if [[ "$INSTALLED" != "true" ]] && command -v zstd >/dev/null 2>&1; then
+        TMP_DIR="$(mktemp -d)"
+        trap 'rm -rf "$TMP_DIR"' EXIT
+        BASE_URL="https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}"
+        echo "gVisor: Lade gvisor.tar.zstd fuer ${ARCH}..."
+        if (
+            cd "$TMP_DIR" &&
+            curl -fsSL --retry 2 --max-time 90 -O "${BASE_URL}/gvisor.tar.zstd" &&
+            curl -fsSL --retry 2 --max-time 30 -O "${BASE_URL}/gvisor.tar.zstd.sha512" &&
+            sha512sum -c gvisor.tar.zstd.sha512 &&
+            tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+        ); then
+            INSTALLED=true
+        fi
+    fi
+
+    if [[ "$INSTALLED" != "true" ]]; then
+        echo "gVisor: WARNUNG — Installation fehlgeschlagen. Code Mode nutzt weiter die gehaertete runc-Sandbox." >&2
         exit 0
     fi
 fi
 
+RUNSC_PATH="$(command -v runsc)"
+
 # 2. Rootless daemon.json aktualisieren (nur wenn `runsc` noch nicht eingetragen ist).
 DAEMON_JSON="${MSM_DOCKER_HOME}/.config/docker/daemon.json"
 mkdir -p "$(dirname "$DAEMON_JSON")"
-CHANGED="$(python3 - "$DAEMON_JSON" <<'PYEOF'
+CHANGED="$(python3 - "$DAEMON_JSON" "$RUNSC_PATH" <<'PYEOF'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
+runsc_path = sys.argv[2]
 data = {}
 if p.exists():
     try:
@@ -63,7 +82,7 @@ if not isinstance(runtimes, dict):
     print("skip")
     sys.exit(0)
 desired = {
-    "path": "/usr/local/bin/runsc",
+    "path": runsc_path,
     "runtimeArgs": [
         "--platform=systrap",
         "--ignore-cgroups",
@@ -82,7 +101,7 @@ PYEOF
 if [[ "$CHANGED" == "changed" ]]; then
     chown "$MSM_DOCKER_USER:$MSM_DOCKER_USER" "$DAEMON_JSON"
     chmod 0644 "$DAEMON_JSON"
-    echo "gVisor: 'runsc' in $DAEMON_JSON registriert."
+    echo "gVisor: 'runsc' ($RUNSC_PATH) in $DAEMON_JSON registriert."
     exit 10
 fi
 echo "gVisor: 'runsc' bereits bereit ($CHANGED)."
