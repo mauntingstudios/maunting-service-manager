@@ -97,7 +97,7 @@ def build_code_mode_segment(
             )
 
     overview = namespace_overview(entries)
-    block = f"Werkzeugverzeichnis (Code Mode)\n{overview}\n\n{CODE_MODE_INSTRUCTIONS}"
+    block = f"Werkzeugverzeichnis (Code Mode)\n{CODE_MODE_INSTRUCTIONS}\n\n{overview}"
     return list(CODE_MODE_TOOL_DEFS), entries, block
 
 
