@@ -1157,7 +1157,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
 
             if is_code_mode_active(zustand):
                 await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
-                if not ai_stream._runde_zaehlen(zustand, rundendeckel):
+                if _runde_zaehlen(zustand, rundendeckel):
                     from services.ai_stream.read_tools import _aufrufnachricht
 
                     provider_messages.append(_aufrufnachricht(list(current_usage.tool_calls), rundentext))
