@@ -163,3 +163,51 @@ def test_live_docker_sandbox_timeout_kills_infinite_loop() -> None:
     res = run_sandboxed_code(code="while True:\n    pass\n", on_rpc=lambda m, p: None, timeout_seconds=3)
     assert res["ok"] is False
     assert "Zeitueberschreitung" in str(res.get("error") or "")
+
+
+def test_mcp_cgnat_blocks_ipv4_mapped_ipv6() -> None:
+    assert mcp_sicherheit._ist_oeffentlich("::ffff:100.64.0.1") is False
+    assert mcp_sicherheit._ist_oeffentlich("100.64.0.1") is False
+
+
+def test_catalog_namespace_does_not_misclassify_mod_substrings() -> None:
+    from services.code_mode.catalog import _namespace_for_tool
+
+    assert _namespace_for_tool("read_model_info") != "mods"
+    assert _namespace_for_tool("set_user_mode") != "mods"
+    assert _namespace_for_tool("read_server_mods") == "mods"
+    assert _namespace_for_tool("propose_mod_install") == "mods"
+
+
+def test_rpc_validator_accepts_namespace_in_tool_search() -> None:
+    kind, req_id, method, params = _validate_rpc_message(
+        {"type": "rpc", "id": 7, "method": "tool.search", "params": {"query": "x", "namespace": "server"}}
+    )
+    assert (kind, req_id, method) == ("rpc", 7, "tool.search")
+    assert params == {"query": "x", "namespace": "server"}
+
+
+def test_code_mode_real_backend_signatures_contract() -> None:
+    import inspect
+    from services.ai_proposals.lifecycle import create_proposal, execute_autonomously
+    from services.ai_stream.interactions import _fragen_behandeln
+    from services.ai_stream.read_tools import _aufrufnachricht
+    from services.ai_tools.server_tools import execute_read_tool
+
+    assert list(inspect.signature(_aufrufnachricht).parameters)[:2] == ["calls", "text"]
+    assert "conversation_id" not in inspect.signature(execute_read_tool).parameters
+    assert "run_id" not in inspect.signature(create_proposal).parameters
+    assert "proposal_id" in inspect.signature(execute_autonomously).parameters
+    assert inspect.signature(execute_autonomously).parameters["proposal_id"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert "unbeaufsichtigt" in inspect.signature(_fragen_behandeln).parameters
+    assert "user_id" not in inspect.signature(_fragen_behandeln).parameters
+
+
+@pytest.mark.skipif(not _docker_available(), reason="Docker daemon not available")
+def test_live_docker_sandbox_handles_large_script_over_stdin() -> None:
+    # >100 KB Skript: wuerde als base64 in argv unter Linux an ARG_MAX (128 KiB) scheitern.
+    padding = "# " + ("a" * 102_000) + "\n"
+    code = padding + "result = {'ok': True, 'len': 102000}\n"
+    res = run_sandboxed_code(code=code, on_rpc=lambda m, p: None, timeout_seconds=15)
+    assert res["ok"] is True, res
+    assert res["result"] == {"ok": True, "len": 102000}

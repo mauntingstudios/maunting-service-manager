@@ -5,13 +5,13 @@ Sicherheitsgrenzen:
 - Keine Secrets im Environment: nur `PYTHONNOUSERSITE`, `PYTHONDONTWRITEBYTECODE`, `HOME=/tmp`.
 - Nicht-root im Container (`user="65534:65534"`).
 - `cap_drop=["ALL"]`, `privileged=False`, `no-new-privileges`, OCI-`seccomp` (`allow_userns=False`).
+- Code wird als erstes NDJSON-Frame ueber `stdin` geschickt (kein Linux-`ARG_MAX`/`E2BIG`).
 - Strenge RPC-Allowlist: ausschliesslich `tool.search` und `tool.call`.
 - Fail-Closed: ohne aktive Container-Runtime niemals Fallback auf Host-`subprocess`.
 """
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 from pathlib import Path
@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from config import settings
 from services import docker_service
+from services.ai_redaction import redact_sensitive_text
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ MAX_CODE_BYTES = 128 * 1024
 MAX_OUTPUT_CHARS = 32_000
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MIN_TIMEOUT_SECONDS = 2.0
-MAX_TIMEOUT_SECONDS = 60.0
+MAX_TIMEOUT_SECONDS = 120.0
 ALLOWED_RPC_METHODS = frozenset({"tool.search", "tool.call"})
 
 _SANDBOX_TMPFS = {"/tmp": "rw,noexec,nosuid,nodev,size=64m,mode=1777"}
@@ -75,7 +76,9 @@ def _raw_socket(attached: Any) -> Any:
 
 
 def _write_line(sock: Any, payload: dict[str, Any]) -> None:
-    raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    raw = (
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
+    ).encode("utf-8")
     if len(raw) > MAX_RPC_FRAME_BYTES:
         err_payload = {"id": payload.get("id"), "error": "RPC-Antwort ueberschreitet Frame-Limit"}
         raw = (json.dumps(err_payload, ensure_ascii=False) + "\n").encode("utf-8")
@@ -110,7 +113,11 @@ def _validate_rpc_message(msg: Any) -> tuple[str | None, Any, str | None, dict[s
         return "invalid_method", req_id, str(method or ""), None
     if not isinstance(params, dict):
         return "invalid_params", req_id, method, None
-    allowed_keys = {"query", "limit", "offset"} if method == "tool.search" else {"name", "arguments"}
+    allowed_keys = (
+        {"query", "limit", "offset", "namespace"}
+        if method == "tool.search"
+        else {"name", "arguments"}
+    )
     if not set(params.keys()).issubset(allowed_keys):
         return "invalid_params", req_id, method, None
     return "rpc", req_id, method, params
@@ -144,11 +151,12 @@ def run_sandboxed_code(
     image = _sandbox_image()
     validated_rt = docker_service._validated_runtime(_sandbox_runtime())
     timeout = max(MIN_TIMEOUT_SECONDS, min(float(timeout_seconds or DEFAULT_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS))
-    code_b64 = base64.b64encode(code_bytes).decode("ascii")
+    eff_mem = str(getattr(settings, "coding_sandbox_mem_limit", "256m") or "256m")
+    eff_pids = min(max(16, int(getattr(settings, "coding_sandbox_pids_limit", 64) or 64)), 256)
 
     kwargs: dict[str, Any] = {
         "image": image,
-        "command": ["python3", "-u", "-c", _SANDBOX_ENTRY_SOURCE, code_b64],
+        "command": ["python3", "-u", "-c", _SANDBOX_ENTRY_SOURCE],
         "detach": True,
         "stdin_open": True,
         "tty": False,
@@ -161,10 +169,10 @@ def run_sandboxed_code(
         "privileged": False,
         "cap_drop": list(docker_service._HARDENING_CAP_DROP),
         "security_opt": docker_service._container_security_options(False),
-        "pids_limit": 32,
+        "pids_limit": eff_pids,
         "nano_cpus": int(getattr(settings, "coding_sandbox_nano_cpus", 1_000_000_000)),
-        "mem_limit": "256m",
-        "memswap_limit": "256m",
+        "mem_limit": eff_mem,
+        "memswap_limit": eff_mem,
         "oom_score_adj": 500,
     }
     if validated_rt is not None:
@@ -175,24 +183,40 @@ def run_sandboxed_code(
 
     container = None
     attached = None
+    sock = None
     deadline = time.monotonic() + timeout
     timed_out = threading.Event()
+    cleanup_lock = threading.Lock()
+    cleaned_up = False
     kill_timer: threading.Timer | None = None
     stdout_buf = bytearray()
     stderr_buf = bytearray()
     done_payload: dict[str, Any] | None = None
 
+    def _cleanup_container_and_socket() -> None:
+        nonlocal cleaned_up
+        with cleanup_lock:
+            if cleaned_up:
+                return
+            cleaned_up = True
+            if attached is not None:
+                try:
+                    attached.close()
+                except Exception:
+                    pass
+            if container is not None:
+                try:
+                    container.kill()
+                except Exception:
+                    pass
+                try:
+                    container.remove(force=True)
+                except Exception:
+                    pass
+
     def _force_kill_on_timeout() -> None:
         timed_out.set()
-        if container is not None:
-            try:
-                container.kill()
-            except Exception:
-                pass
-            try:
-                container.remove(force=True)
-            except Exception:
-                pass
+        _cleanup_container_and_socket()
 
     try:
         docker_service._ensure_image_available(client, image)
@@ -203,6 +227,9 @@ def run_sandboxed_code(
         kill_timer.daemon = True
         kill_timer.start()
         container.start()
+
+        # Code als erstes NDJSON-Frame ueber stdin uebergeben (vermeidet ARG_MAX / E2BIG).
+        _write_line(sock, {"type": "init", "code": code})
 
         while True:
             remaining = deadline - time.monotonic()
@@ -243,9 +270,11 @@ def run_sandboxed_code(
                 if len(stderr_buf) < MAX_OUTPUT_CHARS:
                     stderr_buf.extend(data[: MAX_OUTPUT_CHARS - len(stderr_buf)])
                 continue
+            if stream_type != 1:
+                continue
 
             stdout_buf.extend(data)
-            if len(stdout_buf) > MAX_RPC_FRAME_BYTES * 2:
+            if len(stdout_buf) > MAX_RPC_FRAME_BYTES:
                 return {
                     "ok": False,
                     "result": None,
@@ -282,11 +311,18 @@ def run_sandboxed_code(
                     _write_line(sock, {"id": req_id, "error": f"Ungueltige RPC-Parameter fuer: {method}"})
                     continue
                 if kind == "rpc" and req_id is not None and method is not None and params is not None:
+                    if time.monotonic() >= deadline or timed_out.is_set():
+                        return {
+                            "ok": False,
+                            "result": None,
+                            "stdout": "",
+                            "error": f"Zeitueberschreitung in der Code-Mode-Sandbox ({timeout:.0f}s).",
+                        }
                     try:
                         rpc_result = on_rpc(method, params)
                         _write_line(sock, {"id": req_id, "result": rpc_result})
                     except Exception as rpc_exc:
-                        _write_line(sock, {"id": req_id, "error": str(rpc_exc)[:500]})
+                        _write_line(sock, {"id": req_id, "error": redact_sensitive_text(str(rpc_exc))[:500]})
 
             if done_payload is not None:
                 break
@@ -300,7 +336,7 @@ def run_sandboxed_code(
                 "ok": bool(done_payload.get("ok")),
                 "result": done_payload.get("result"),
                 "stdout": str(done_payload.get("stdout") or "")[:MAX_OUTPUT_CHARS],
-                **({"error": str(out_err)[:4000]} if out_err else {}),
+                **({"error": redact_sensitive_text(str(out_err))[:4000]} if out_err else {}),
             }
 
         stderr_text = stderr_buf.decode("utf-8", errors="replace").strip()
@@ -308,7 +344,7 @@ def run_sandboxed_code(
             "ok": False,
             "result": None,
             "stdout": "",
-            "error": (stderr_text or "Code-Mode-Sandbox ohne Ergebnis beendet.")[:4000],
+            "error": redact_sensitive_text(stderr_text or "Code-Mode-Sandbox ohne Ergebnis beendet.")[:4000],
         }
     except TimeoutError:
         return {
@@ -335,13 +371,4 @@ def run_sandboxed_code(
     finally:
         if kill_timer is not None:
             kill_timer.cancel()
-        if attached is not None:
-            try:
-                attached.close()
-            except Exception:
-                pass
-        if container is not None:
-            try:
-                container.remove(force=True)
-            except Exception:
-                pass
+        _cleanup_container_and_socket()

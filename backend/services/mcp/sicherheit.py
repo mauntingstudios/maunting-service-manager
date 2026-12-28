@@ -33,6 +33,8 @@ class McpZielFehler(ValueError):
 
 def _ist_oeffentlich(adresse: str) -> bool:
     ip = ipaddress.ip_address(adresse)
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     if (
         ip.is_private
         or ip.is_loopback

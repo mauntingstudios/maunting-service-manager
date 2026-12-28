@@ -7,9 +7,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy.orm import Session
-
-from models import AiActionProposal, User
+from models import User
 from services.ai_action_errors import AiActionStateError, AiActionValidationError
 from services.ai_action_service import execute_read_tool
 from services.ai_chat_service import get_owned_conversation
@@ -20,7 +18,9 @@ from services.ai_proposal_service import (
     execute_autonomously,
     proposal_response,
 )
+from services.ai_redaction import redact_sensitive_text
 from services.ai_stream.read_tools import _ergebnis_schwaerzen, werkzeugergebnis_umschlag
+from services.ai_stream.types import _FREITEXT_WERKZEUGE
 from services.ai_tool_registry import (
     ALWAYS_CONFIRM_TOOLS,
     ASK_TOOLS,
@@ -29,13 +29,18 @@ from services.ai_tool_registry import (
     WRITE_TOOLS,
     verlangt_klick,
 )
-from services.code_mode.catalog import CatalogEntry, search_catalog
-from services.code_mode.runner import run_sandboxed_code
+from services.code_mode.catalog import (
+    DEFAULT_SEARCH_LIMIT,
+    CatalogEntry,
+    search_catalog,
+)
+from services.code_mode.runner import DEFAULT_TIMEOUT_SECONDS, run_sandboxed_code
 from services.mcp import ausfuehrung as mcp_ausfuehrung
 
 logger = logging.getLogger(__name__)
 
 CODE_MODE_TOOL_NAMES = frozenset({"search", "execute"})
+MAX_RPC_CALLS_PER_EXECUTE = 64
 
 SEARCH_TOOL_DEF: dict[str, Any] = {
     "type": "function",
@@ -61,7 +66,7 @@ SEARCH_TOOL_DEF: dict[str, Any] = {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Optionale Anzahl Treffer pro Seite (Standard 15).",
+                    "description": f"Optionale Anzahl Treffer pro Seite (Standard {DEFAULT_SEARCH_LIMIT}).",
                 },
                 "offset": {
                     "type": "integer",
@@ -79,7 +84,7 @@ EXECUTE_TOOL_DEF: dict[str, Any] = {
         "name": "execute",
         "description": (
             "Fuehrt Python-Code in einer isolierten Offline-Sandbox ohne Host-Zugriff aus. "
-            "Verfuegbar sind `tools.search(query, limit=None, offset=0)` und "
+            "Verfuegbar sind `tools.search(query, limit=None, offset=0, namespace=None)` und "
             "`tools.call(name, args)` (auch als `search(...)` und `call(...)`). "
             "Setze `result = ...` oder definiere `main()` und gib nur das verdichtete "
             "Endergebnis zurueck. Alle Berechtigungen, Bestaetigungspflichten "
@@ -157,14 +162,22 @@ def execute_code_mode_script(
     docs_kontext: dict[str, Any] | None = None,
     guardian: GuardianKontext | None = None,
     aufgabe: AufgabenKontext | None = None,
-    timeout_seconds: float = 30.0,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> CodeModeExecutionOutcome:
     """Fuehrt ein `execute`-Skript in der Sandbox aus und routet jeden `tool.call` durch MSM-Gates."""
     by_name = {entry.name: entry for entry in catalog}
     outcome = CodeModeExecutionOutcome(ok=False)
     correlation_id = f"cm-{uuid4().hex[:12]}"
+    rpc_count = 0
 
     def _handle_rpc(method: str, params: dict[str, Any]) -> Any:
+        nonlocal rpc_count
+        rpc_count += 1
+        if rpc_count > MAX_RPC_CALLS_PER_EXECUTE:
+            raise AiActionValidationError(
+                f"RPC-Limit erreicht (max. {MAX_RPC_CALLS_PER_EXECUTE} Aufrufe je execute)."
+            )
+
         if method == "tool.search":
             return execute_code_mode_search(catalog, params)
 
@@ -220,33 +233,48 @@ def execute_code_mode_script(
                         tool_name=tool_name,
                         arguments=arguments,
                         correlation_id=correlation_id,
-                        run_id=run_id,
                         guardian=guardian,
                         aufgabe=aufgabe,
                     )
+                    if run_id is not None:
+                        proposal.run_id = run_id
+                        db.commit()
                 except (AiActionValidationError, AiActionStateError) as exc:
-                    outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": str(exc)[:200]})
-                    return {"ok": False, "error": str(exc)[:300]}
+                    safe_err = redact_sensitive_text(str(exc))[:300]
+                    outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": safe_err})
+                    return {"ok": False, "error": safe_err}
 
                 prop_dict = proposal_response(proposal).model_dump(mode="json")
                 is_always = (tool_name in ALWAYS_CONFIRM_TOOLS) or verlangt_klick(tool_name, prop_dict.get("preview"))
                 if getattr(proposal, "autonomous", False) and not is_always:
                     try:
-                        executed = execute_autonomously(db, proposal.id, user)
+                        executed, exec_result = execute_autonomously(
+                            db, proposal_id=proposal.id, user=user
+                        )
                         exec_dict = proposal_response(executed).model_dump(mode="json")
                         outcome.proposals_created.append(exec_dict)
-                        redacted = _ergebnis_schwaerzen(exec_dict.get("execution_result") or {"ok": True})
-                        outcome.executed_calls.append({"tool": tool_name, "ok": True, "executed": True, "proposal_id": str(executed.id)})
+                        redacted = _ergebnis_schwaerzen(
+                            exec_result if exec_result is not None else {"ok": True},
+                            freitext=(tool_name in _FREITEXT_WERKZEUGE),
+                        )
+                        ok_exec = executed.status in {"succeeded", "executing"}
+                        outcome.executed_calls.append({
+                            "tool": tool_name,
+                            "ok": ok_exec,
+                            "executed": (executed.status == "succeeded"),
+                            "proposal_id": str(executed.id),
+                        })
                         return {
-                            "ok": executed.status == "executed",
+                            "ok": ok_exec,
                             "status": executed.status,
-                            "executed": executed.status == "executed",
+                            "executed": (executed.status == "succeeded"),
                             "proposal_id": str(executed.id),
                             "result": redacted,
                         }
                     except (AiActionValidationError, AiActionStateError) as exc:
-                        outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": str(exc)[:200]})
-                        return {"ok": False, "error": str(exc)[:300]}
+                        safe_err = redact_sensitive_text(str(exc))[:300]
+                        outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": safe_err})
+                        return {"ok": False, "error": safe_err}
 
                 # Bestaetigung erforderlich -> merken, damit der Lauf sauber in `waiting_confirmation` parkt.
                 outcome.proposals_created.append(prop_dict)
@@ -271,41 +299,31 @@ def execute_code_mode_script(
                 if entry.is_mcp:
                     raw_res = mcp_ausfuehrung.rufe(db, user, tool_name, arguments)
                 elif tool_name in READ_TOOLS:
-                    extra_kwargs: dict[str, Any] = {
-                        "conversation_id": conversation_id,
-                        "herkunft": herkunft,
-                    }
-                    if familie is not None:
-                        extra_kwargs["familie"] = familie
-                    if safe_search is not None:
-                        extra_kwargs["safe_search"] = safe_search
-                    if isinstance(docs_kontext, dict):
-                        extra_kwargs["docs_document_uid"] = docs_kontext.get("document_uid")
-                        extra_kwargs["docs_team_id"] = docs_kontext.get("team_id")
                     raw_res = execute_read_tool(
                         db,
                         user=user,
                         tool_name=tool_name,
                         arguments=arguments,
-                        **extra_kwargs,
+                        herkunft=herkunft,
+                        familie=familie,
+                        safe_search=bool(safe_search),
                     )
                 else:
                     return {"ok": False, "error": f"Unbekannter Werkzeugtyp: {tool_name}"}
             except (AiActionValidationError, AiActionStateError) as exc:
-                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": str(exc)[:200]})
-                return {"ok": False, "error": str(exc)[:300]}
+                safe_err = redact_sensitive_text(str(exc))[:300]
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": safe_err})
+                return {"ok": False, "error": safe_err}
 
-            redacted = _ergebnis_schwaerzen(raw_res)
+            is_freitext = tool_name in _FREITEXT_WERKZEUGE
+            redacted = _ergebnis_schwaerzen(raw_res, freitext=is_freitext)
             wrapped = werkzeugergebnis_umschlag(tool_name, redacted)
             outcome.executed_calls.append({
                 "tool": tool_name,
                 "ok": True,
+                **({"freitext": True} if is_freitext else {}),
                 **({"injection_signals": wrapped["injection_signals"]} if wrapped.get("injection_signals") else {}),
             })
-            # In der Sandbox geben wir die bereits geschwaerzte Nutzlast direkt
-            # zurueck (kein `KeyError` durch `data['data']`); an der Grenze
-            # zurueck zum LLM wird das `execute`-Ergebnis wieder mit
-            # `untrusted: True` und `injection_signals` verpackt.
             return redacted
 
     raw_sandbox = run_sandboxed_code(
@@ -316,6 +334,7 @@ def execute_code_mode_script(
     outcome.ok = bool(raw_sandbox.get("ok"))
     outcome.result = _ergebnis_schwaerzen(raw_sandbox.get("result"))
     outcome.stdout = str(_ergebnis_schwaerzen(raw_sandbox.get("stdout") or ""))
-    outcome.error = raw_sandbox.get("error")
+    raw_err = raw_sandbox.get("error")
+    outcome.error = redact_sensitive_text(str(raw_err))[:4000] if raw_err else None
     outcome.sandbox_unavailable = bool(raw_sandbox.get("sandbox_unavailable"))
     return outcome

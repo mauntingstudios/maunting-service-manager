@@ -12,10 +12,12 @@ from uuid import uuid4
 from config import settings
 from database import SessionLocal
 from models import AiActionProposal, User
-from services import ai_meldestelle, ai_run_broker, ai_run_service
+from services import ai_run_broker, ai_worker_limits
+from services.ai_redaction import redact_sensitive_text
 from services.ai_stream.context import familie_aus_zustand, safe_search_aus_zustand
 from services.ai_stream.read_tools import _aufrufnachricht
 from services.code_mode.catalog import CatalogEntry, build_allowed_catalog, namespace_overview
+from services.code_mode.runner import DEFAULT_TIMEOUT_SECONDS
 from services.code_mode.tools import (
     CODE_MODE_TOOL_DEFS,
     execute_code_mode_script,
@@ -44,10 +46,8 @@ CODE_MODE_INSTRUCTIONS = (
 
 
 def is_code_mode_active(zustand: dict[str, Any] | None = None) -> bool:
-    if isinstance(zustand, dict) and zustand.get("tool_mode") in {"legacy", "code_mode"}:
+    if isinstance(zustand, dict) and zustand.get("tool_mode") in ai_worker_limits.ALLOWED_TOOL_MODES:
         return zustand["tool_mode"] == "code_mode"
-    from services import ai_worker_limits
-
     return ai_worker_limits.werkzeugmodus() == "code_mode"
 
 
@@ -127,10 +127,10 @@ async def execute_code_mode_round(
 ) -> CodeModeRoundResult:
     """Fuehrt alle `search`/`execute`-Aufrufe einer Runde aus und haengt Tool-Antworten an."""
     result = CodeModeRoundResult()
-    provider_messages.append(_aufrufnachricht(rundentext, rundenaufrufe))
+    provider_messages.append(_aufrufnachricht(rundenaufrufe, rundentext))
 
     all_pending_proposals: list[str] = []
-    timeout_s = float(getattr(settings, "code_mode_timeout_seconds", 30.0) or 30.0)
+    timeout_s = float(getattr(settings, "code_mode_timeout_seconds", DEFAULT_TIMEOUT_SECONDS) or DEFAULT_TIMEOUT_SECONDS)
 
     for call in rundenaufrufe:
         name = str(getattr(call, "name", "") or "")
@@ -206,7 +206,7 @@ async def execute_code_mode_round(
             if inj_signals:
                 payload["injection_signals"] = list(dict.fromkeys(inj_signals))
             if outcome.error:
-                payload["error"] = outcome.error
+                payload["error"] = redact_sensitive_text(str(outcome.error))[:4000]
             if outcome.pending_proposal_ids:
                 payload["pending_confirmation_ids"] = outcome.pending_proposal_ids
 
@@ -243,13 +243,4 @@ async def execute_code_mode_round(
     if all_pending_proposals:
         zustand["pending"] = {"proposal_ids": all_pending_proposals}
         result.geparkt = True
-        if rolle == "worker":
-            try:
-                with SessionLocal() as db:
-                    for pid in all_pending_proposals:
-                        prop = db.get(AiActionProposal, pid)
-                        if prop is not None:
-                            ai_meldestelle.freigabe_melden(db, run_id=run_id, proposal=prop)
-            except Exception as exc:
-                logger.debug("Freigabemeldung im Code Mode uebersprungen: %s", type(exc).__name__)
     return result

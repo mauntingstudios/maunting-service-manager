@@ -2,6 +2,8 @@
 
 Laeuft ausschliesslich **innerhalb** des isolierten Docker-Containers:
 - `network_mode="none"`, `read_only=True`, keine Host-Volumes, keine Secrets.
+- Empfaengt den auszufuehrenden Code als **erstes NDJSON-Frame** ueber `stdin`
+  (kein Linux-`ARG_MAX`/`E2BIG`-Limit bei grossen Skripten).
 - Spricht NDJSON (JSON-RPC) ausschliesslich ueber den echten stdin/stdout-Kanal.
 - Leitet `print()` / `sys.stdout` des Nutzercodes in einen begrenzten Puffer um,
   damit Nutzerausgaben das RPC-Protokoll nicht korrumpieren koennen.
@@ -9,14 +11,15 @@ Laeuft ausschliesslich **innerhalb** des isolierten Docker-Containers:
 
 from __future__ import annotations
 
-import base64
 import io
 import json
+import math
 import sys
 import traceback
 
 _MAX_BUFFER_CHARS = 32_000
 _MAX_RESULT_CHARS = 32_000
+_MAX_RESULT_BYTES = 96_000
 
 
 class _BoundedStringIO(io.StringIO):
@@ -40,7 +43,9 @@ class _RpcBridge:
         self._next_id = 0
 
     def _send(self, payload: dict) -> None:
-        line = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        line = (
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
+        ).encode("utf-8")
         self._out.write(line)
         self._out.flush()
 
@@ -62,14 +67,16 @@ class _RpcBridge:
             return resp.get("result")
 
     def done(self, *, ok: bool, result=None, stdout: str = "", error: str | None = None) -> None:
+        safe_stdout = _trim_utf8(stdout, _MAX_RESULT_BYTES)
+        safe_error = _trim_utf8(str(error), 12_000) if error else None
         payload = {
             "type": "done",
             "ok": bool(ok),
             "result": result,
-            "stdout": stdout[:_MAX_BUFFER_CHARS],
+            "stdout": safe_stdout,
         }
-        if error:
-            payload["error"] = str(error)[:4000]
+        if safe_error:
+            payload["error"] = safe_error
         self._send(payload)
 
 
@@ -77,10 +84,18 @@ class _ToolsClient:
     def __init__(self, rpc: _RpcBridge) -> None:
         self._rpc = rpc
 
-    def search(self, query: str, limit: int | None = None, offset: int = 0):
+    def search(
+        self,
+        query: str,
+        limit: int | None = None,
+        offset: int = 0,
+        namespace: str | None = None,
+    ):
         params: dict = {"query": str(query or ""), "offset": int(offset or 0)}
         if limit is not None:
             params["limit"] = int(limit)
+        if namespace is not None:
+            params["namespace"] = str(namespace)
         return self._rpc.request("tool.search", params)
 
     def call(self, name: str, args: dict | None = None):
@@ -90,19 +105,46 @@ class _ToolsClient:
         )
 
 
-def _safe_json_value(value):
-    if value is None or isinstance(value, (bool, int, float, str)):
-        if isinstance(value, str) and len(value) > _MAX_RESULT_CHARS:
-            return value[:_MAX_RESULT_CHARS] + "\n...[truncated]"
+def _trim_utf8(text: str, max_bytes: int) -> str:
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore") + "\n...[truncated]"
+
+
+def _sanitize_for_json(value):
+    if value is None or isinstance(value, (bool, int, str)):
+        if isinstance(value, str):
+            return _trim_utf8(value[:_MAX_RESULT_CHARS], _MAX_RESULT_BYTES)
         return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, list):
+        return [_sanitize_for_json(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _sanitize_for_json(v) for k, v in value.items()}
+    return _trim_utf8(repr(value)[:_MAX_RESULT_CHARS], _MAX_RESULT_BYTES)
+
+
+def _safe_json_value(value):
+    sanitized = _sanitize_for_json(value)
     try:
-        encoded = json.dumps(value, ensure_ascii=False, default=str)
-        if len(encoded) > _MAX_RESULT_CHARS:
-            return encoded[:_MAX_RESULT_CHARS] + "...[truncated]"
+        encoded = json.dumps(sanitized, ensure_ascii=False, default=str, allow_nan=False)
+        if len(encoded.encode("utf-8")) > _MAX_RESULT_BYTES:
+            return _trim_utf8(encoded[:_MAX_RESULT_CHARS], _MAX_RESULT_BYTES)
         return json.loads(encoded)
     except Exception:
-        text = repr(value)
-        return text[:_MAX_RESULT_CHARS]
+        return _trim_utf8(repr(value)[:_MAX_RESULT_CHARS], _MAX_RESULT_BYTES)
+
+
+def _read_initial_code(raw_in) -> str:
+    first_line = raw_in.readline()
+    if not first_line:
+        raise ValueError("Kein Code-Frame erhalten")
+    frame = json.loads(first_line.decode("utf-8", errors="replace"))
+    if not isinstance(frame, dict) or frame.get("type") != "init" or not isinstance(frame.get("code"), str):
+        raise ValueError("Ungueltiges Code-Init-Frame")
+    return frame["code"]
 
 
 def _main() -> int:
@@ -112,9 +154,8 @@ def _main() -> int:
     stdout_buf = _BoundedStringIO()
     stderr_buf = _BoundedStringIO()
 
-    code_b64 = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
-        code = base64.b64decode(code_b64.encode("ascii")).decode("utf-8")
+        code = _read_initial_code(raw_in)
     except Exception as exc:
         rpc.done(ok=False, error=f"Ungueltige Code-Nutzlast: {type(exc).__name__}")
         return 1

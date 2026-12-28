@@ -247,7 +247,9 @@ async def _segment_katalog_und_modell_vorbereiten(
     from services.code_mode.engine_hook import build_code_mode_segment, is_code_mode_active
 
     code_mode_index: str | None = None
-    if is_code_mode_active(zustand) and user_id is not None:
+    code_mode_aktiv = is_code_mode_active(zustand)
+    zustand["tool_mode"] = "code_mode" if code_mode_aktiv else "legacy"
+    if code_mode_aktiv and user_id is not None:
         tools, cm_entries, code_mode_index = build_code_mode_segment(
             user_id=user_id,
             vorbereitung=vorbereitung,
@@ -1153,6 +1155,11 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
 
             if is_code_mode_active(zustand):
                 await _fruehe_leseaufgaben_verwerfen(fruehe_leseaufgaben)
+                if not ai_stream._runde_zaehlen(zustand, rundendeckel):
+                    budget_erschoepft = True
+                    letzte_runde = True
+                    current_usage = StreamUsage()
+                    continue
                 cm_res = await execute_code_mode_round(
                     run_id=run_id,
                     user_id=user_id,
@@ -1178,14 +1185,14 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                     fragen = ai_stream._fragen_behandeln(
                         current_usage=q_usage,
                         run_id=run_id,
-                        user_id=user_id,
+                        unbeaufsichtigt=unbeaufsichtigt,
                         rolle=rolle,
                         provider_messages=provider_messages,
                         zustand=zustand,
-                        rundentext=rundentext,
+                        rundentext="",
                         rundendeckel=rundendeckel,
                     )
-                    if fragen is not None and fragen.signal == "parken":
+                    if fragen is not None and fragen.signal == "frage":
                         gestellte_frage = fragen.frage
                         break
                 if cm_res.pending_wake is not None:
@@ -1197,7 +1204,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         run_id=run_id,
                         provider_messages=provider_messages,
                         zustand=zustand,
-                        rundentext=rundentext,
+                        rundentext="",
                         rundendeckel=rundendeckel,
                     )
                     if warten is not None and warten.signal == "parken":
@@ -1215,7 +1222,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                         herkunft=herkunft,
                         provider_messages=provider_messages,
                         zustand=zustand,
-                        rundentext=rundentext,
+                        rundentext="",
                         rundendeckel=rundendeckel,
                     )
                     if desktop_frist is not None:

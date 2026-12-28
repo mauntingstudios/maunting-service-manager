@@ -47,6 +47,12 @@ class CatalogEntry:
     is_stdio_mcp: bool = False
 
 
+DEFAULT_SEARCH_LIMIT = 15
+_MAX_ENUM_VALUES = 30
+_MAX_PARAM_DESC_CHARS = 180
+_MAX_TOOL_DESC_CHARS = 280
+
+
 def _namespace_for_tool(name: str, *, is_mcp: bool = False) -> str:
     if is_mcp:
         parts = name.split("_", 2)
@@ -60,7 +66,12 @@ def _namespace_for_tool(name: str, *, is_mcp: bool = False) -> str:
         return "server"
     if "cloudflare" in name:
         return "cloudflare"
-    if "curseforge" in name or "workshop" in name or "steam_collection" in name or "mod" in name:
+    if (
+        "curseforge" in name
+        or "workshop" in name
+        or "steam_collection" in name
+        or name.startswith(("read_mod_", "read_server_mods", "propose_mod_", "propose_modpack_"))
+    ):
         return "mods"
     if "blueprint" in name:
         return "blueprints"
@@ -107,11 +118,16 @@ def _compact_parameters(parameters: dict[str, Any] | None) -> dict[str, Any]:
             if "type" in spec:
                 item["type"] = spec["type"]
             if "enum" in spec and isinstance(spec["enum"], list):
-                item["enum"] = spec["enum"][:30]
+                vals = spec["enum"]
+                if len(vals) > _MAX_ENUM_VALUES:
+                    item["enum"] = vals[:_MAX_ENUM_VALUES]
+                    item["enum_truncated"] = len(vals) - _MAX_ENUM_VALUES
+                else:
+                    item["enum"] = vals
             if "items" in spec and isinstance(spec["items"], dict):
                 item["items"] = {k: v for k, v in spec["items"].items() if k in {"type", "enum"}}
             if "description" in spec and isinstance(spec["description"], str):
-                item["description"] = spec["description"][:180]
+                item["description"] = spec["description"][:_MAX_PARAM_DESC_CHARS]
             compact_props[str(key)] = item
     out: dict[str, Any] = {"type": "object", "properties": compact_props}
     required = parameters.get("required")
@@ -292,9 +308,9 @@ def search_catalog(
     if limit is not None and int(limit) > 0:
         sliced = ordered[safe_offset : safe_offset + int(limit)]
     else:
-        # Ohne explizites Limit standardmaessig bis zu 15 kompakte Signaturen,
+        # Ohne explizites Limit standardmaessig bis zu `DEFAULT_SEARCH_LIMIT` kompakte Signaturen,
         # mit `total` und `offset` zur vollstaendigen Durchsuchung.
-        sliced = ordered[safe_offset : safe_offset + 15]
+        sliced = ordered[safe_offset : safe_offset + DEFAULT_SEARCH_LIMIT]
 
     return {
         "ok": True,
@@ -306,7 +322,7 @@ def search_catalog(
                 "name": e.name,
                 "namespace": e.namespace,
                 "mode": e.mode,
-                "description": e.description[:280],
+                "description": e.description[:_MAX_TOOL_DESC_CHARS],
                 "parameters": e.parameters,
             }
             for e in sliced
