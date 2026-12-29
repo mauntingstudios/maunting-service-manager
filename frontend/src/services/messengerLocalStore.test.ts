@@ -51,12 +51,16 @@ import {
 /** Ein localStorage im Arbeitsspeicher — der Siegelschalter liegt dort. */
 function installiereLocalStorage() {
   const daten = new Map<string, string>()
-  ;(globalThis as any).localStorage = {
-    getItem: (k: string) => daten.get(k) ?? null,
-    setItem: (k: string, v: string) => daten.set(k, v),
-    removeItem: (k: string) => daten.delete(k),
-    clear: () => daten.clear(),
-  }
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: (k: string) => daten.get(k) ?? null,
+      setItem: (k: string, v: string) => daten.set(k, v),
+      removeItem: (k: string) => daten.delete(k),
+      clear: () => daten.clear(),
+    },
+  })
 }
 
 /**

@@ -158,9 +158,9 @@ export function MermaidBlock({ chart }: { chart: string }) {
           mermaid.initialize({
             startOnLoad: false,
             securityLevel: 'strict',
-            htmlLabels: false,
+            imageLabels: false,
             maxTextSize: 50_000,
-            secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'htmlLabels', 'themeCSS', 'fontFamily'],
+            secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'imageLabels', 'htmlLabels', 'themeCSS', 'fontFamily'],
             theme: targetTheme,
           })
           initializedTheme = targetTheme
