@@ -1037,10 +1037,11 @@
     },
     "profile": {
       "title": "Singra",
-      "description": "Gedächtnis und Einstellungen von Singra.",
-      "tabMemory": "Gedächtnis",
-      "tabSkills": "Persönliche Skills",
-      "tabPersonalization": "Stil & Hinweise",
+      "description": "Stilvorgaben, eigene Hinweise und dein KI-Kontingent.",
+      "singraShortcutsTitle": "Erinnerungen & Wissen in Singra",
+      "singraShortcutsHint": "Persönliche Erinnerungen und Skills verwaltest du direkt im KI-Bereich.",
+      "openMemoryInSingra": "Erinnerungen öffnen",
+      "openSkillsInSingra": "Wissen & Skills öffnen",
       "devicesTitle": "Geräte koppeln",
       "devicesDescription": "Code zum Verbinden von Desktop- und Mobil-Apps.",
       "devicesApiAddress": "Diese Adresse in der App eintragen",
@@ -4735,9 +4736,9 @@
       "remoteLater": "Später",
       "purpose": {
         "data_export": "Daten exportieren",
-        "e2ee_reset": "Messenger-Geräte zurücksetzen",
-        "e2ee_reapprove": "Dieses Messenger-Gerät wieder zulassen",
-        "e2ee_remove": "Messenger-Gerät entfernen",
+        "e2ee_reset": "Verschlüsselte Geräte zurücksetzen",
+        "e2ee_reapprove": "Dieses verschlüsselte Gerät wieder zulassen",
+        "e2ee_remove": "Verschlüsseltes Gerät entfernen",
         "device_pairing": "Gerät koppeln",
         "password_change": "Passwort ändern",
         "email_change": "E-Mail-Adresse ändern",
@@ -6895,6 +6896,17 @@
     "avatarRemoved": "Profilbild wurde entfernt.",
     "avatarRemoveFailed": "Profilbild konnte nicht entfernt werden.",
     "timezoneTitle": "Zeitzone",
+    "securityTabs": {
+      "ariaLabel": "Sicherheitsbereiche",
+      "auth": "Anmeldung & 2FA",
+      "messenger": "Messenger",
+      "vault": "Tresor & Karte"
+    },
+    "deviceTabs": {
+      "ariaLabel": "Gerätebereiche",
+      "apps": "App- & KI-Geräte",
+      "e2ee": "Verschlüsselte Geräte"
+    },
     "timezoneLabel": "Zeitzone",
     "timezoneSearch": "Zeitzone suchen …",
     "timezonePlaceholder": "Zeitzone auswählen",
@@ -11765,6 +11777,12 @@
     },
     "einstellungen": {
       "desktopIntegration": "Desktop-Integration",
+      "desktopTabs": {
+        "ariaLabel": "App-Bereiche",
+        "system": "System & Updates",
+        "modules": "Module & Browser",
+        "diagnostics": "Diagnose"
+      },
       "computerUse": {
         "titel": "Computer-Use & Desktop-Steuerung",
         "statusAktiv": "Aktiviert",

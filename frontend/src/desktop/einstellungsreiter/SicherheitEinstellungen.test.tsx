@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import i18n from '@/i18n'
 import { SicherheitEinstellungen } from './SicherheitEinstellungen'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
@@ -30,12 +31,16 @@ vi.mock('../vault/TresorSicherheitTab', () => ({
 }))
 
 describe('SicherheitEinstellungen', () => {
+  beforeAll(async () => {
+    await i18n.changeLanguage('de')
+  })
+
   beforeEach(() => {
     vi.restoreAllMocks()
     usePublicSettingsStore.setState({ social_enabled: true, vault_enabled: true })
   })
 
-  it('rendert Passwort, 2FA, Messenger und Tresor bei aktiven Modulen ohne doppelte Geräteliste', async () => {
+  it('rendert Passwort, 2FA, Messenger und Tresor in getrennten Reitern', async () => {
     render(
       <MemoryRouter>
         <SicherheitEinstellungen />
@@ -43,7 +48,11 @@ describe('SicherheitEinstellungen', () => {
     )
     expect(screen.getByTestId('mock-password-tab')).toBeInTheDocument()
     expect(screen.getByTestId('mock-2fa-tab')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('profile.securityTabs.messenger') }))
     expect(screen.getByTestId('mock-messenger-tab')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('profile.securityTabs.vault') }))
     expect(await screen.findByTestId('mock-maunting-card')).toBeInTheDocument()
     expect(await screen.findByTestId('mock-tresor-tab')).toBeInTheDocument()
   })
@@ -56,7 +65,9 @@ describe('SicherheitEinstellungen', () => {
     )
     expect(screen.getByTestId('mock-password-tab')).toBeInTheDocument()
     expect(screen.getByTestId('mock-2fa-tab')).toBeInTheDocument()
-    expect(screen.queryByTestId('mock-messenger-tab')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: i18n.t('profile.securityTabs.messenger') })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('profile.securityTabs.vault') }))
     expect(await screen.findByTestId('mock-tresor-tab')).toBeInTheDocument()
   })
 
@@ -66,9 +77,9 @@ describe('SicherheitEinstellungen', () => {
         <SicherheitEinstellungen tresorAn={false} />
       </MemoryRouter>,
     )
+    expect(screen.queryByRole('tab', { name: i18n.t('profile.securityTabs.vault') })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('profile.securityTabs.messenger') }))
     expect(screen.getByTestId('mock-messenger-tab')).toBeInTheDocument()
-    expect(screen.queryByTestId('mock-maunting-card')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('mock-tresor-tab')).not.toBeInTheDocument()
   })
 
   it('reicht offline an TresorSicherheitTab weiter und blendet Passwort/2FA offline aus', async () => {
@@ -77,9 +88,9 @@ describe('SicherheitEinstellungen', () => {
         <SicherheitEinstellungen offline={true} />
       </MemoryRouter>,
     )
+    expect(screen.queryByRole('tab', { name: i18n.t('profile.securityTabs.auth') })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('profile.securityTabs.vault') }))
     expect(await screen.findByTestId('mock-maunting-card')).toBeInTheDocument()
     expect(screen.getByTestId('mock-tresor-tab')).toHaveAttribute('data-offline', 'true')
-    expect(screen.queryByTestId('mock-password-tab')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('mock-2fa-tab')).not.toBeInTheDocument()
   })
 })

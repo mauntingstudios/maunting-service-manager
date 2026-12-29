@@ -1037,10 +1037,11 @@
     },
     "profile": {
       "title": "Singra",
-      "description": "Memory and settings for Singra.",
-      "tabMemory": "Memory",
-      "tabSkills": "Personal Skills",
-      "tabPersonalization": "Style & notes",
+      "description": "Style preferences, custom instructions, and your AI quota.",
+      "singraShortcutsTitle": "Memory & knowledge in Singra",
+      "singraShortcutsHint": "Manage personal memory and skills directly in the AI workspace.",
+      "openMemoryInSingra": "Open memory",
+      "openSkillsInSingra": "Open knowledge & skills",
       "devicesTitle": "Pair devices",
       "devicesDescription": "Code for connecting desktop and mobile apps.",
       "devicesApiAddress": "Enter this address in the app",
@@ -4735,9 +4736,9 @@
       "remoteLater": "Later",
       "purpose": {
         "data_export": "Export data",
-        "e2ee_reset": "Reset messenger devices",
-        "e2ee_reapprove": "Allow this messenger device again",
-        "e2ee_remove": "Remove a messenger device",
+        "e2ee_reset": "Reset encrypted devices",
+        "e2ee_reapprove": "Allow this encrypted device again",
+        "e2ee_remove": "Remove an encrypted device",
         "device_pairing": "Pair a device",
         "password_change": "Change password",
         "email_change": "Change email address",
@@ -6895,6 +6896,17 @@
     "avatarRemoved": "Profile picture removed.",
     "avatarRemoveFailed": "Failed to remove profile picture.",
     "timezoneTitle": "Time zone",
+    "securityTabs": {
+      "ariaLabel": "Security sections",
+      "auth": "Sign-in & 2FA",
+      "messenger": "Messenger",
+      "vault": "Vault & Card"
+    },
+    "deviceTabs": {
+      "ariaLabel": "Device sections",
+      "apps": "App & AI devices",
+      "e2ee": "Encrypted devices"
+    },
     "timezoneLabel": "Time zone",
     "timezoneSearch": "Search time zone …",
     "timezonePlaceholder": "Select time zone",
@@ -11765,6 +11777,12 @@
     },
     "einstellungen": {
       "desktopIntegration": "Desktop integration",
+      "desktopTabs": {
+        "ariaLabel": "App sections",
+        "system": "System & updates",
+        "modules": "Modules & browser",
+        "diagnostics": "Diagnostics"
+      },
       "computerUse": {
         "titel": "Computer-Use & desktop control",
         "statusAktiv": "Enabled",

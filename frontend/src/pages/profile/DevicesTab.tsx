@@ -1,28 +1,29 @@
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { KeyRound, Smartphone } from 'lucide-react'
 
 import { api } from '@/api/client'
+import { TabBar, type TabDef } from '@maunting/ui'
 import { AiDevicePairingCard } from '@/components/ai/AiDevicePairingCard'
 import { E2eeGeraeteCard } from '@/components/social/E2eeGeraeteCard'
 
+type DeviceViewTab = 'apps' | 'e2ee'
+
+const DEVICE_TABS: TabDef<DeviceViewTab>[] = [
+  { id: 'apps', labelKey: 'profile.deviceTabs.apps', icon: Smartphone },
+  { id: 'e2ee', labelKey: 'profile.deviceTabs.e2ee', icon: KeyRound },
+]
+
 /**
- * Die beiden Gerätekarten: Kopplung und Nachrichtenzugriff.
- *
- * **Eine Zusammensetzung für zwei Orte.** Profil → Sicherheit → Geräte und die
- * Sektion „Geräte" unter Sicherheit in MSS und Pontis zeigen dieselben Karten;
- * bis 10/2026 gab es nur einen eigenen Profil-Reiter, und wer in der App nach
- * seinen Geräten suchte, fand sie nirgends. Seit 10/2026 steht der Reiter
- * „Geräte" in Sicherheit, weil dort entschieden wird, wer Zugriff hat.
- *
- * Die Kopplung ist eine Kontofunktion, keine KI-Funktion: sie hängt nicht mehr
- * an `ai.chat.use`. Bis 10/2026 sah ein frisches Konto (Rolle „user" ohne
- * globale Rechte) zwar seine Geräte, aber keinen Weg, eines zu koppeln; die
- * KI-Routen bleiben trotzdem an ihrem Recht.
+ * App-Kopplung und Kontoschlüssel-Freigabe für verschlüsselte Dienste.
+ * Getrennt in zwei kompakte Reiter, damit jede Liste auf einen Blick lesbar bleibt.
  */
 export function GeraeteKarten({ social }: { social?: boolean } = {}) {
+  const { t } = useTranslation()
   const [socialEnabled, setSocialEnabled] = useState(social ?? true)
+  const [activeTab, setActiveTab] = useState<DeviceViewTab>('apps')
 
   useEffect(() => {
-    // Kennt der Aufrufer die Antwort schon, wird nicht noch einmal gefragt.
     if (social !== undefined) return
     api<{ social_enabled?: boolean }>('/settings/public')
       .then((res) => {
@@ -31,10 +32,24 @@ export function GeraeteKarten({ social }: { social?: boolean } = {}) {
       .catch(() => {})
   }, [social])
 
+  if (!socialEnabled) {
+    return <AiDevicePairingCard />
+  }
+
   return (
-    <div className="space-y-6">
-      <AiDevicePairingCard />
-      {socialEnabled && <E2eeGeraeteCard />}
+    <div className="space-y-5">
+      <div className="border-b border-outline-variant/25 pb-1">
+        <TabBar
+          tabs={DEVICE_TABS}
+          active={activeTab}
+          onChange={setActiveTab}
+          variante="underline"
+          einzeilig
+          ariaLabel={t('profile.deviceTabs.ariaLabel')}
+        />
+      </div>
+
+      {activeTab === 'apps' ? <AiDevicePairingCard /> : <E2eeGeraeteCard />}
     </div>
   )
 }
@@ -42,7 +57,7 @@ export function GeraeteKarten({ social }: { social?: boolean } = {}) {
 /** Eigener Tab für Geräteverwaltung im Profil. */
 export function DevicesTab({ social }: { social?: boolean } = {}) {
   return (
-    <section className="space-y-6" aria-labelledby="devices-profile-title">
+    <section className="space-y-5" aria-labelledby="devices-profile-title">
       <GeraeteKarten social={social} />
     </section>
   )

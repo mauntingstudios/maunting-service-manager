@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { emit } from '@tauri-apps/api/event'
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
+import { Activity, MonitorCog, Package } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button, Switch } from '@maunting/ui'
+import { Button, Switch, TabBar, type TabDef } from '@maunting/ui'
 import { istAndroid } from '@/lib/istAndroid'
 import { toast } from '@/stores/toastStore'
 import { OVERLAY_ZUSTAND_TEST } from '../sprachKoordination'
@@ -23,6 +24,14 @@ import { Hotkeys } from './Hotkeys'
 
 const STATUS_REIHE: AgentStatus[] = ['bereit', 'hoert', 'denkt', 'spricht']
 
+type DesktopTab = 'system' | 'modules' | 'diagnostics'
+
+const DESKTOP_TABS: TabDef<DesktopTab>[] = [
+  { id: 'system', labelKey: 'mss.einstellungen.desktopTabs.system', icon: MonitorCog },
+  { id: 'modules', labelKey: 'mss.einstellungen.desktopTabs.modules', icon: Package },
+  { id: 'diagnostics', labelKey: 'mss.einstellungen.desktopTabs.diagnostics', icon: Activity },
+]
+
 export function DesktopIntegration({
   onKonfigAenderung,
   offline = false,
@@ -32,12 +41,11 @@ export function DesktopIntegration({
 }) {
   const { t } = useTranslation()
   const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
+  const [activeTab, setActiveTab] = useState<DesktopTab>('system')
   const [autostart, setAutostart] = useState<boolean | null>(null)
   const [status, setStatus] = useState<AgentStatus>('bereit')
   const [prueftUpdate, setPrueftUpdate] = useState(false)
 
-  // Android hat keinen Autostart mehr: Terminerinnerungen plant die App bei
-  // Android ein, und die zeigt sie auch, wenn die App nie gestartet wurde.
   useEffect(() => {
     if (isAndroid) return
     void isEnabled()
@@ -63,111 +71,122 @@ export function DesktopIntegration({
   async function statusWechseln(neu: AgentStatus) {
     setStatus(neu)
     await setzeStatus(neu).catch(() => {})
-    // Das Schaufenster-Ereignis kommt von hier und nur von hier — nicht aus
-    // `setze_status` in Rust: den Befehl ruft auch die Zustandsverdrahtung
-    // echter Sitzungen, und das Schaufenster folgte dann der fremden
-    // Sitzung statt der geklickten Diagnose-Form.
     await emit(OVERLAY_ZUSTAND_TEST, neu).catch(() => {})
   }
 
   return (
-    <section className="msm-card flex flex-col gap-4 p-5">
-      <h2 className="text-sm font-medium text-on-surface">
-        {isAndroid ? t('mss.einstellungen.tab.app') : t('mss.einstellungen.desktopIntegration')}
-      </h2>
+    <section className="msm-card space-y-5 p-5 sm:p-6">
+      <div className="space-y-3">
+        <h2 className="text-sm font-medium text-on-surface">
+          {isAndroid ? t('mss.einstellungen.tab.app') : t('mss.einstellungen.desktopIntegration')}
+        </h2>
+        <div className="border-b border-outline-variant/25 pb-1">
+          <TabBar
+            tabs={DESKTOP_TABS}
+            active={activeTab}
+            onChange={setActiveTab}
+            variante="underline"
+            einzeilig
+            ariaLabel={t('mss.einstellungen.desktopTabs.ariaLabel')}
+          />
+        </div>
+      </div>
 
-      {!isAndroid && (
-        <>
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-on-surface">{t('mss.einstellungen.autostart')}</p>
-            <Switch
-              checked={autostart === true}
-              disabled={autostart === null}
-              onCheckedChange={(an) => void autostartUmschalten(an)}
-              aria-label={t('mss.einstellungen.autostart')}
-            />
+      {activeTab === 'system' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {!isAndroid && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-low/35 px-4 py-3">
+                <p className="text-sm text-on-surface">{t('mss.einstellungen.autostart')}</p>
+                <Switch
+                  checked={autostart === true}
+                  disabled={autostart === null}
+                  onCheckedChange={(an) => void autostartUmschalten(an)}
+                  aria-label={t('mss.einstellungen.autostart')}
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant/30 bg-surface-container-low/35 px-4 py-3">
+              <p className="text-sm font-medium text-on-surface">{t('mss.einstellungen.systemUpdates')}</p>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={prueftUpdate}
+                onClick={() => {
+                  void (async () => {
+                    setPrueftUpdate(true)
+                    try {
+                      const res = await updatePruefen()
+                      if (!res.verfuegbar) {
+                        toast.success(t('mss.einstellungen.updateUpToDate'))
+                        return
+                      }
+                      if (istAndroid()) {
+                        toast.success(t('mss.einstellungen.updateAvailableVersion', { version: res.neue_version }))
+                        return
+                      }
+                      try {
+                        await updateHerunterladen()
+                        toast.success(t('mss.einstellungen.updatePreparing', { version: res.neue_version }))
+                      } catch {
+                        toast.error(t('mss.einstellungen.updatePrepareError'))
+                      }
+                    } catch {
+                      toast.error(t('mss.einstellungen.updateCheckError'))
+                    } finally {
+                      setPrueftUpdate(false)
+                    }
+                  })()
+                }}
+              >
+                {prueftUpdate ? t('mss.einstellungen.checkingUpdates') : t('mss.einstellungen.checkForUpdates')}
+              </Button>
+            </div>
           </div>
 
-          <ArtefaktInstallationSektion onKonfigAenderung={onKonfigAenderung} />
-
-          <Hotkeys />
-
-          {/* Der Systembereich ist eine Einstellung des Panels. Offline gibt
-              es nichts zu lesen, und ein Klick endete in einem Fehlertoast. */}
-          {!offline && <Systembereich />}
-        </>
+          {!isAndroid && (
+            <div className="space-y-4">
+              <Hotkeys />
+              {!offline && <Systembereich />}
+            </div>
+          )}
+        </div>
       )}
 
-      <ComputerUseSektion onKonfigAenderung={onKonfigAenderung} />
-
-      <div className={isAndroid ? '' : 'border-t border-outline-variant/40 pt-4'}>
-        <p className="mb-3 text-sm text-on-surface">{t('mss.einstellungen.diagnose')}</p>
-        <div className="flex flex-wrap gap-2">
-          {STATUS_REIHE.map((s) => (
-            <button
-              key={s}
-              onClick={() => void statusWechseln(s)}
-              className={`rounded-lg border px-3.5 py-2 text-sm transition-colors ${
-                status === s
-                  ? 'border-primary/40 bg-primary/10 text-primary'
-                  : 'border-outline-variant/40 bg-surface-container-low/40 text-on-surface-variant hover:text-on-surface'
-              }`}
-            >
-              {t(`mss.einstellungen.status.${s}`)}
-            </button>
-          ))}
+      {activeTab === 'modules' && (
+        <div className="space-y-4">
+          <ComputerUseSektion onKonfigAenderung={onKonfigAenderung} />
+          {!isAndroid && <ArtefaktInstallationSektion onKonfigAenderung={onKonfigAenderung} />}
+          <BrowserInstallationSektion />
         </div>
-        <div className="mt-3">
-          <Button variant="secondary" onClick={() => void overlayTesten().catch(() => {})}>
-            {t('mss.einstellungen.overlayTesten')}
-          </Button>
-        </div>
-      </div>
+      )}
 
-      <BrowserInstallationSektion />
-
-      <div className="border-t border-outline-variant/40 pt-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-on-surface">{t('mss.einstellungen.systemUpdates')}</p>
+      {activeTab === 'diagnostics' && (
+        <div className="space-y-3">
+          <p className="text-sm text-on-surface">{t('mss.einstellungen.diagnose')}</p>
+          <div className="flex flex-wrap gap-2">
+            {STATUS_REIHE.map((s) => (
+              <button
+                key={s}
+                onClick={() => void statusWechseln(s)}
+                className={`rounded-lg border px-3.5 py-2 text-sm transition-colors ${
+                  status === s
+                    ? 'border-primary/40 bg-primary/10 text-primary'
+                    : 'border-outline-variant/40 bg-surface-container-low/40 text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                {t(`mss.einstellungen.status.${s}`)}
+              </button>
+            ))}
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={prueftUpdate}
-            onClick={() => {
-              void (async () => {
-                setPrueftUpdate(true)
-                try {
-                  const res = await updatePruefen()
-                  if (!res.verfuegbar) {
-                    toast.success(t('mss.einstellungen.updateUpToDate'))
-                    return
-                  }
-                  // Android installiert erst auf ausdrücklichen Klick im Badge.
-                  if (istAndroid()) {
-                    toast.success(t('mss.einstellungen.updateAvailableVersion', { version: res.neue_version }))
-                    return
-                  }
-                  // Windows bereitet still vor; das Badge fordert den Neustart.
-                  try {
-                    await updateHerunterladen()
-                    toast.success(t('mss.einstellungen.updatePreparing', { version: res.neue_version }))
-                  } catch {
-                    toast.error(t('mss.einstellungen.updatePrepareError'))
-                  }
-                } catch {
-                  toast.error(t('mss.einstellungen.updateCheckError'))
-                } finally {
-                  setPrueftUpdate(false)
-                }
-              })()
-            }}
-          >
-            {prueftUpdate ? t('mss.einstellungen.checkingUpdates') : t('mss.einstellungen.checkForUpdates')}
-          </Button>
+          <div className="pt-1">
+            <Button variant="secondary" onClick={() => void overlayTesten().catch(() => {})}>
+              {t('mss.einstellungen.overlayTesten')}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </section>
   )
 }

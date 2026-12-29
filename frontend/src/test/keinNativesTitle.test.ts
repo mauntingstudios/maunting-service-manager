@@ -15,7 +15,6 @@ import { jsxTags, ohneStrings, zeile } from './jsxTags'
  */
 const UEBERSCHRIFT = new Set([
   'AiKnowledgeShell',
-  'AiKnowledgeWorkspace',
   'Alert',
   'ChatComposerBanner',
   'DocCard',

@@ -101,4 +101,15 @@ describe('DevicesTab', () => {
       expect(api).toHaveBeenCalledWith('/auth/devices/fam-1', { method: 'DELETE' }),
     )
   })
+
+  it('nennt den E2EE-Reiter Verschlüsselte Geräte statt Messenger-Geräte', async () => {
+    render(
+      <MemoryRouter>
+        <DevicesTab social />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('tab', { name: 'Verschlüsselte Geräte' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Messenger-Geräte' })).not.toBeInTheDocument()
+  })
 })

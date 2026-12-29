@@ -1,7 +1,8 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Shield } from 'lucide-react'
+import { KeyRound, Lock, MessageSquare, Shield } from 'lucide-react'
 
+import { TabBar, type TabDef } from '@maunting/ui'
 import { MessengerSicherheitTab } from './MessengerSicherheitTab'
 import { PasswordTab } from './PasswordTab'
 import { TwoFactorTab } from './TwoFactorTab'
@@ -25,6 +26,8 @@ const TresorSicherheitTab =
         })),
       )
 
+type SecurityViewTab = 'auth' | 'messenger' | 'vault'
+
 export interface SicherheitTabProps {
   offline?: boolean
   social?: boolean
@@ -33,10 +36,9 @@ export interface SicherheitTabProps {
 }
 
 /**
- * Gemeinsame Sicherheits-Ansicht fuer Web, MSS und Maunting Pontis:
- * Passwort, 2FA/Passkeys/Backup-Codes, Messenger-Sperre sowie (in MSS/Pontis)
- * Maunting Card und Tresor-Sicherheit.
- * Geraetekopplung & E2EE-Geraeteliste liegen plattformuebergreifend im eigenen Tab „Geraete“.
+ * Gemeinsame Sicherheits-Ansicht fuer Web, MSS und Maunting Pontis.
+ * Aufgeteilt in klare Reiter statt einer langen vertikalen Kartenliste;
+ * auf Desktop stehen Passwort & 2FA sowie Karte & Tresor im 2-Spalten-Grid.
  */
 export function SicherheitTab({
   offline = false,
@@ -47,42 +49,84 @@ export function SicherheitTab({
   const publicSettings = usePublicSettingsStore()
   const social = socialProp ?? publicSettings.social_enabled
   const showVault = showVaultProp ?? publicSettings.vault_enabled
+  const hasVault = showVault && Boolean(MauntingCard || TresorSicherheitTab)
+
+  const tabs = useMemo<TabDef<SecurityViewTab>[]>(() => {
+    const list: TabDef<SecurityViewTab>[] = []
+    if (!offline) {
+      list.push({ id: 'auth', labelKey: 'profile.securityTabs.auth', icon: KeyRound })
+    }
+    if (social) {
+      list.push({ id: 'messenger', labelKey: 'profile.securityTabs.messenger', icon: MessageSquare })
+    }
+    if (hasVault) {
+      list.push({ id: 'vault', labelKey: 'profile.securityTabs.vault', icon: Lock })
+    }
+    return list
+  }, [offline, social, hasVault])
+
+  const [activeTab, setActiveTab] = useState<SecurityViewTab>(tabs[0]?.id ?? 'auth')
+
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some((tab) => tab.id === activeTab)) {
+      setActiveTab(tabs[0].id)
+    }
+  }, [tabs, activeTab])
+
+  const resolvedTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : tabs[0]?.id
 
   return (
-    <div className="space-y-6">
-      {!offline && <PasswordTab />}
-      {!offline && <TwoFactorTab />}
-      {social && <MessengerSicherheitTab />}
-      {showVault && MauntingCard && (
-        <section className="msm-card p-6" aria-labelledby="maunting-card-title">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Shield className="h-5 w-5 text-secondary" aria-hidden="true" />
-              <h2 id="maunting-card-title" className="font-headline text-title-lg font-semibold text-on-surface">
-                {t('mss.card.sectionTitle', 'Maunting Card')}
-              </h2>
-            </div>
-            <span className="font-mono text-xs text-on-surface-variant">
-              Zero-Knowledge Identity
-            </span>
-          </div>
-          <p className="mb-6 max-w-2xl font-body-md text-sm leading-6 text-on-surface-variant">
-            {t(
-              'mss.card.sectionDescription',
-              'Deine persönliche kryptographische Chipkarte schützt deinen privaten Tresor und berechtigt dich für Team-Bereiche. Sie läuft lokal und Zero-Knowledge auf deinem Endgerät.',
-            )}
-          </p>
-          <div className="flex justify-center py-2">
-            <Suspense fallback={null}>
-              <MauntingCard />
-            </Suspense>
-          </div>
-        </section>
+    <div className="space-y-5">
+      {tabs.length > 1 && resolvedTab && (
+        <div className="border-b border-outline-variant/25 pb-1">
+          <TabBar
+            tabs={tabs}
+            active={resolvedTab}
+            onChange={setActiveTab}
+            variante="underline"
+            einzeilig
+            ariaLabel={t('profile.securityTabs.ariaLabel')}
+          />
+        </div>
       )}
-      {showVault && TresorSicherheitTab && (
-        <Suspense fallback={null}>
-          <TresorSicherheitTab offline={offline} />
-        </Suspense>
+
+      {resolvedTab === 'auth' && !offline && (
+        <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
+          <PasswordTab />
+          <TwoFactorTab />
+        </div>
+      )}
+
+      {resolvedTab === 'messenger' && social && <MessengerSicherheitTab />}
+
+      {resolvedTab === 'vault' && hasVault && (
+        <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
+          {MauntingCard && (
+            <section className="msm-card p-6" aria-labelledby="maunting-card-title">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-5 w-5 text-secondary" aria-hidden="true" />
+                  <h2 id="maunting-card-title" className="font-headline text-title-lg font-semibold text-on-surface">
+                    {t('mss.card.sectionTitle', 'Maunting Card')}
+                  </h2>
+                </div>
+                <span className="font-mono text-xs text-on-surface-variant">
+                  Zero-Knowledge
+                </span>
+              </div>
+              <div className="flex justify-center py-2">
+                <Suspense fallback={null}>
+                  <MauntingCard />
+                </Suspense>
+              </div>
+            </section>
+          )}
+          {TresorSicherheitTab && (
+            <Suspense fallback={null}>
+              <TresorSicherheitTab offline={offline} />
+            </Suspense>
+          )}
+        </div>
       )}
     </div>
   )
