@@ -104,7 +104,7 @@
     "tailwind-merge": "^2.5.4",
     "y-indexeddb": "9.0.12",
     "yjs": "13.6.33",
-    "zustand": "^5.1.1"
+    "zustand": "^4.5.4"
   },
   "devDependencies": {
     "@storybook/react-vite": "^10.6.11",
