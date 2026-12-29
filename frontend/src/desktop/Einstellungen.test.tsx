@@ -186,6 +186,7 @@ describe('Einstellungen Component', () => {
     )
 
     await waitFor(() => expect(konfigLadenMock).toHaveBeenCalled())
+    fireEvent.click(await screen.findByRole('tab', { name: txt('mss.einstellungen.desktopTabs.modules') }))
 
     const switchBtn = await screen.findByRole('switch', { name: txt('mss.einstellungen.computerUse.titel') })
     expect(switchBtn).toHaveAttribute('aria-checked', 'false')
@@ -216,6 +217,7 @@ describe('Einstellungen Component', () => {
       </MemoryRouter>,
     )
 
+    fireEvent.click(await screen.findByRole('tab', { name: txt('mss.einstellungen.desktopTabs.modules') }))
     const switchBtn = await screen.findByRole('switch', { name: txt('mss.einstellungen.computerUse.titel') })
     fireEvent.click(switchBtn)
     fireEvent.click(await screen.findByRole('button', { name: txt('mss.einstellungen.computerUse.aktivierenBestaetigen') }))
@@ -241,6 +243,7 @@ describe('Einstellungen Component', () => {
       </MemoryRouter>,
     )
 
+    fireEvent.click(await screen.findByRole('tab', { name: txt('mss.einstellungen.desktopTabs.modules') }))
     fireEvent.click(await screen.findByRole('switch', { name: txt('mss.einstellungen.computerUse.titel') }))
     fireEvent.click(await screen.findByRole('button', { name: txt('mss.einstellungen.computerUse.aktivierenBestaetigen') }))
     await waitFor(() => expect(konfigAendernMock).toHaveBeenCalledWith({ computer_use_aktiv: true }))
@@ -259,25 +262,28 @@ describe('Einstellungen Component', () => {
       configurable: true,
     })
 
-    render(
-      <MemoryRouter>
-        <Einstellungen />
-      </MemoryRouter>,
-    )
+    try {
+      render(
+        <MemoryRouter>
+          <Einstellungen />
+        </MemoryRouter>,
+      )
 
-    await waitFor(() => expect(konfigLadenMock).toHaveBeenCalled())
+      fireEvent.click(await screen.findByRole('tab', { name: txt('mss.einstellungen.desktopTabs.modules') }))
+      await waitFor(() => expect(konfigLadenMock).toHaveBeenCalled())
 
-    const switchBtn = await screen.findByRole('switch', { name: txt('mss.einstellungen.computerUse.titel') })
-    expect(switchBtn).toBeDisabled()
-    expect(switchBtn).toHaveAttribute('aria-checked', 'false')
+      const switchBtn = await screen.findByRole('switch', { name: txt('mss.einstellungen.computerUse.titel') })
+      expect(switchBtn).toBeDisabled()
+      expect(switchBtn).toHaveAttribute('aria-checked', 'false')
 
-    expect(screen.getByText(txt('mss.einstellungen.computerUse.statusNichtVerfuegbar'))).toBeInTheDocument()
-    expect(screen.getByText(txt('mss.einstellungen.computerUse.androidHinweis'))).toBeInTheDocument()
-
-    Object.defineProperty(navigator, 'userAgent', {
-      value: originalUserAgent,
-      configurable: true,
-    })
+      expect(screen.getByText(txt('mss.einstellungen.computerUse.statusNichtVerfuegbar'))).toBeInTheDocument()
+      expect(screen.getByText(txt('mss.einstellungen.computerUse.androidHinweis'))).toBeInTheDocument()
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: originalUserAgent,
+        configurable: true,
+      })
+    }
   })
 
   it('blendet Social-, Aktivitäten- und Privatsphäre-Reiter aus, wenn Social deaktiviert ist', async () => {
@@ -316,8 +322,7 @@ describe('Einstellungen Component', () => {
       </MemoryRouter>,
     )
 
-    await waitFor(() => expect(konfigLadenMock).toHaveBeenCalled())
-    expect(screen.getByRole('tab', { name: txt('mss.einstellungen.tab.desktop'), selected: true })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: txt('mss.einstellungen.tab.desktop'), selected: true })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: txt('profile.tabs.social') })).not.toBeInTheDocument()
   })
 
@@ -379,6 +384,7 @@ describe('Einstellungen Component', () => {
     it('Desktop: lokale Schalter speichern, der Systembereich des Panels wird nicht angefragt', async () => {
       zeichne('/einstellungen?tab=desktop')
 
+      fireEvent.click(await screen.findByRole('tab', { name: txt('mss.einstellungen.desktopTabs.modules') }))
       const schalter = await screen.findByRole('switch', { name: txt('mss.einstellungen.computerUse.titel') })
       fireEvent.click(schalter)
       fireEvent.click(await screen.findByRole('button', { name: txt('mss.einstellungen.computerUse.aktivierenBestaetigen') }))
@@ -394,8 +400,9 @@ describe('Einstellungen Component', () => {
       zeichne('/einstellungen?tab=sicherheit')
 
       expect(await screen.findByRole('heading', { name: txt('profile.messengerLock.title') })).toBeInTheDocument()
-      expect(await screen.findByRole('heading', { name: txt('mss.vault.titel') })).toBeInTheDocument()
       expect(screen.queryByText(txt('mss.einstellungen.offline.titel'))).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('tab', { name: txt('profile.securityTabs.vault') }))
+      expect(await screen.findByRole('heading', { name: txt('mss.vault.titel') })).toBeInTheDocument()
     })
 
     it('Rechtliches nennt ein unbekanntes Impressum nicht „inaktiv“', async () => {

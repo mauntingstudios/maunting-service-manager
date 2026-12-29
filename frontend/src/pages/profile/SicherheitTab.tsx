@@ -33,6 +33,8 @@ export interface SicherheitTabProps {
   social?: boolean
   /** Tresor-Sicherheit & Maunting Card sind in MSS und Pontis verfuegbar, nicht im Web-Panel. */
   showVault?: boolean
+  /** Optionaler Start-Reiter für direkte Links (z. B. `/profile?tab=messenger`). */
+  initialTab?: SecurityViewTab
 }
 
 /**
@@ -44,6 +46,7 @@ export function SicherheitTab({
   offline = false,
   social: socialProp,
   showVault: showVaultProp,
+  initialTab,
 }: SicherheitTabProps = {}) {
   const { t } = useTranslation()
   const publicSettings = usePublicSettingsStore()
@@ -65,7 +68,13 @@ export function SicherheitTab({
     return list
   }, [offline, social, hasVault])
 
-  const [activeTab, setActiveTab] = useState<SecurityViewTab>(tabs[0]?.id ?? 'auth')
+  const [activeTab, setActiveTab] = useState<SecurityViewTab>(initialTab ?? tabs[0]?.id ?? 'auth')
+
+  useEffect(() => {
+    if (initialTab && tabs.some((tab) => tab.id === initialTab)) {
+      setActiveTab(initialTab)
+    }
+  }, [initialTab, tabs])
 
   useEffect(() => {
     if (tabs.length > 0 && !tabs.some((tab) => tab.id === activeTab)) {

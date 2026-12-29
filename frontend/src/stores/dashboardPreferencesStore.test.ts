@@ -45,7 +45,7 @@ describe('dashboardPreferencesStore & uiPreferencesSync', () => {
       '/servers',
       '/admin/nodes',
       '/settings?tab=shop',
-      '/admin/ai-providers',
+      '/settings?tab=ai',
       '/users',
     ])
 

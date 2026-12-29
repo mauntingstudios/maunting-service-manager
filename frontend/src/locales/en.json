@@ -775,21 +775,21 @@
     "providerSections": {
       "access": "Connections",
       "router": "Singra Router",
-      "system": "System & Runtime"
+      "system": "System & runtime"
     },
     "featureSectionsAriaLabel": "Feature and knowledge sections",
     "featureSections": {
       "integrations": "Integrations",
-      "skills": "Skills & Learning",
+      "skills": "Skills & learning",
       "memory": "Memory"
     },
     "system": {
-      "title": "System & Runtime",
+      "title": "System & runtime",
       "description": "Tool mode, context compaction, and semantic memory search."
     },
     "integrations": {
       "coreTitle": "Core features",
-      "geoTitle": "Maps & Geodata",
+      "geoTitle": "Maps & geodata",
       "geoDescription": "Optional API keys for satellite imagery, maps, and traffic data.",
       "connected": "Connected",
       "optional": "Optional",
@@ -6900,7 +6900,7 @@
       "ariaLabel": "Security sections",
       "auth": "Sign-in & 2FA",
       "messenger": "Messenger",
-      "vault": "Vault & Card"
+      "vault": "Vault & card"
     },
     "deviceTabs": {
       "ariaLabel": "Device sections",

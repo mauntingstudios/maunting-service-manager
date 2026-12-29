@@ -124,7 +124,7 @@ describe('Profile', () => {
   })
 
   it.each([
-    ['2fa', 'Security', ['inhalt:passwort', 'inhalt:2fa', 'inhalt:messenger']],
+    ['2fa', 'Security', ['inhalt:passwort', 'inhalt:2fa']],
     ['password', 'Security', ['inhalt:passwort']],
     ['messenger', 'Security', ['inhalt:messenger']],
     ['devices', 'Devices', ['inhalt:geraete']],

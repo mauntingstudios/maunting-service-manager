@@ -194,7 +194,13 @@ export function Profile() {
         {activeTab === 'account' && <KontoTab />}
         {activeTab === 'activity' && <AktivitaetTab />}
         {activeTab === 'collection' && showCollection && <SammlungTab />}
-        {activeTab === 'security' && <SicherheitTab social={social} showVault={false} />}
+        {activeTab === 'security' && (
+          <SicherheitTab
+            social={social}
+            showVault={false}
+            initialTab={wunsch === 'messenger' ? 'messenger' : undefined}
+          />
+        )}
         {activeTab === 'devices' && <DevicesTab social={showDeviceE2ee} />}
         {activeTab === 'privacy' && social && <PrivatsphaereTab />}
         {activeTab === 'social' && social && <SocialTab />}
