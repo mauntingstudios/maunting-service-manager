@@ -157,7 +157,7 @@ trash = "5"
 # (Session-Lautstaerken) und die Laufwerksuebersicht (system.rs, nur lesend:
 # GetLogicalDrives/GetDriveTypeW/GetDiskFreeSpaceExW). Eng feature-gegated,
 # kein Netzwerk.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Media_Audio",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
