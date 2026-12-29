@@ -130,7 +130,7 @@ websockets==17.4
 # Der Import ist in services/ai_voice/pipecat_pipeline.py gekapselt und weich,
 # damit ein defektes optionales Voice-Paket weder Anmeldung noch Serverbetrieb
 # blockiert. Sicherheitsentscheidung und Exit-Plan: docs/agent-rules/dependencies.md.
-pipecat-ai==1.19.0
+pipecat-ai==1.18.0
 # Transitiv durch onnxruntime und pipecat-ai, hier gepinnt, weil
 # ai_embedding_service direkt damit rechnet (Mittelung, Normalisierung,
 # Skalarprodukt).
