@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "maunting-secure-browser"
-version = "9.1.0"
+version = "9.1.1"
 dependencies = [
  "adblock",
  "audio_ducking",
