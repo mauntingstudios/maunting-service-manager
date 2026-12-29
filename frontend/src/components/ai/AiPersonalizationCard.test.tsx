@@ -193,7 +193,7 @@ describe('AiPersonalizationCard', () => {
 
     render(<AiPersonalizationCard />)
     const textarea = await screen.findByLabelText('Eigene Hinweise')
-    expect(textarea).toHaveValue('Gespeichert')
+    await waitFor(() => expect(textarea).toHaveValue('Gespeichert'))
 
     fireEvent.click(screen.getByRole('button', { name: /Locker/i }))
     fireEvent.change(textarea, { target: { value: 'Mein ungespeicherter Entwurf' } })
