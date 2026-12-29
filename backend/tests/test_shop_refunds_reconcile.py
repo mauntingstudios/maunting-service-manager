@@ -1106,6 +1106,9 @@ class TestShopReconciliation:
         sub = db.query(ShopSubscription).filter(ShopSubscription.order_id == base_order["id"]).one()
         sub.billing_mode = "prepaid"
         sub.provider_reference = None
+        # Deterministischer Stichtag in Monatsmitte, damit +1/-1 Monat nicht an
+        # kuerzeren Folgemonaten (z. B. 29.01. -> 28.02. -> 28.01.) klammert.
+        sub.current_period_end = datetime(2027, 3, 15, 12, 0, 0, tzinfo=timezone.utc)
         orig_end = sub.current_period_end
         db.commit()
 
