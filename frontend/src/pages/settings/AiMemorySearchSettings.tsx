@@ -20,7 +20,7 @@ const WAHLEN: AiMemorySearchFallback[] = ['off', 'google', 'openai']
  * Das lokale Modell bleibt immer der erste Weg. Die Statuszeile sagt, ob die
  * Wahl gerade überhaupt wirkt und ob der gewählte Anbieter einen Zugang hat.
  */
-export function AiMemorySearchSettings({ canWrite }: { canWrite: boolean }) {
+export function AiMemorySearchSettings({ canWrite, embedded = false }: { canWrite: boolean; embedded?: boolean }) {
   const { t } = useTranslation()
   const [state, setState] = useState<AiMemorySearchPolicy | null>(null)
   const [busy, setBusy] = useState(false)
@@ -60,6 +60,40 @@ export function AiMemorySearchSettings({ canWrite }: { canWrite: boolean }) {
             ? t('ai.memorySearch.fallbackActive', { provider: t(`ai.memorySearch.options.${state.fallback}`) })
             : t('ai.memorySearch.searchOff'),
       ].join(' ')
+
+  if (embedded) {
+    return (
+      <div className="space-y-2 py-4" aria-labelledby="ai-memory-search-title">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Languages className="h-4 w-4 shrink-0 text-tertiary" aria-hidden="true" />
+              <h4 id="ai-memory-search-title" className="text-sm font-semibold text-on-surface">
+                {t('ai.memorySearch.title')}
+              </h4>
+            </div>
+            <p className="max-w-2xl text-xs text-on-surface-variant">{t('ai.memorySearch.description')}</p>
+          </div>
+          <div className="w-full shrink-0 sm:w-56">
+            <Dropdown
+              value={state.fallback}
+              onChange={(value) => void change(value)}
+              options={WAHLEN.map((wahl) => ({
+                value: wahl,
+                label: t(`ai.memorySearch.options.${wahl}`),
+                hint: wahl !== 'off' && !available.includes(wahl)
+                  ? t('ai.memorySearch.noAccessHint')
+                  : undefined,
+              }))}
+              disabled={!canWrite || busy}
+              aria-label={t('ai.memorySearch.choice')}
+            />
+          </div>
+        </div>
+        <p className="text-xs text-on-surface-variant">{status}</p>
+      </div>
+    )
+  }
 
   return (
     <section className="msm-card space-y-4 p-6" aria-labelledby="ai-memory-search-title">

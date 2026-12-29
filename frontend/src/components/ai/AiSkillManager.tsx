@@ -1,10 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BookOpen, Check, Plus, Save, Sparkles, Trash2, X } from 'lucide-react'
+import { BookOpen, Check, Pencil, Plus, Save, Sparkles, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { aiApi, type AiSkillManaged, type AiSkillSummary } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
-import { Button, Checkbox, Switch } from '@maunting/ui'
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Switch,
+} from '@maunting/ui'
 import { confirm } from '@/stores/confirmStore'
 import { toast } from '@/stores/toastStore'
 
@@ -90,8 +99,33 @@ export function AiSkillManager({ scope }: Props) {
   const [suche, setSuche] = useState('')
   const [draft, setDraft] = useState({ ...EMPTY_DRAFT })
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+
+  const openCreateDialog = () => {
+    setDraft({ ...EMPTY_DRAFT })
+    setEditingId(null)
+    setDialogOpen(true)
+  }
+
+  const openEditDialog = (row: Zeile) => {
+    setDraft({
+      skill_key: row.skill_key,
+      name: row.name,
+      description: row.description,
+      body: row.body,
+      always_active: row.always_active,
+    })
+    setEditingId(row.id)
+    setDialogOpen(true)
+  }
+
+  const closeDialog = () => {
+    setDraft({ ...EMPTY_DRAFT })
+    setEditingId(null)
+    setDialogOpen(false)
+  }
 
   const reload = async () => {
     // Wer verwalten darf, sieht auch Abgeschaltetes und Wartendes — das
@@ -156,6 +190,7 @@ export function AiSkillManager({ scope }: Props) {
     })
     setDraft({ ...EMPTY_DRAFT })
     setEditingId(null)
+    setDialogOpen(false)
     await reload()
     toast.success(t('ai.skills.saved'))
   })
@@ -224,37 +259,35 @@ export function AiSkillManager({ scope }: Props) {
         ? { value: suche, onChange: setSuche, label: t('ai.skills.search') }
         : undefined}
     >
+      {darfAendern && (
+        <div className="flex justify-end">
+          <Button type="button" size="sm" onClick={openCreateDialog}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            {t('ai.skills.add')}
+          </Button>
+        </div>
+      )}
+
       <ul className="space-y-2">
         {sichtbar.map((row) => (
           <li
             key={row.skill_key}
-            className={`flex flex-wrap items-center gap-3 rounded-xl border p-3 ${
-              editingId !== null && editingId === row.id
-                ? 'border-primary/50 bg-primary/5'
-                : 'border-outline-variant/40 bg-surface-container-low/35'
-            }`}
+            className="flex flex-wrap items-center gap-3 rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-3"
           >
             <div className="min-w-[10rem] flex-1">
               {darfAendern ? (
                 <button
                   type="button"
                   className="w-full text-left"
-                  onClick={() => {
-                    setDraft({
-                      skill_key: row.skill_key, name: row.name,
-                      description: row.description, body: row.body,
-                      always_active: row.always_active,
-                    })
-                    setEditingId(row.id)
-                  }}
+                  onClick={() => openEditDialog(row)}
                 >
-                  <span className="block text-sm font-medium text-on-surface">{row.name}</span>
+                  <span className="block text-sm font-medium text-on-surface hover:text-primary transition-colors">{row.name}</span>
                 </button>
               ) : (
                 <span className="block text-sm font-medium text-on-surface">{row.name}</span>
               )}
               <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-on-surface-variant">
-                <span>{row.skill_key}</span>
+                <span className="font-mono">{row.skill_key}</span>
                 {row.origin === 'ai' && (
                   <span className="inline-flex items-center gap-1 text-tertiary">
                     <Sparkles className="h-3 w-3" aria-hidden="true" />
@@ -271,7 +304,7 @@ export function AiSkillManager({ scope }: Props) {
               <p className="mt-1 text-xs leading-5 text-on-surface-variant">{row.description}</p>
             </div>
             {darfAendern && (
-              <>
+              <div className="flex shrink-0 items-center gap-1.5">
                 {row.id !== null && row.status !== 'pending' && (
                   <Button
                     type="button"
@@ -302,13 +335,26 @@ export function AiSkillManager({ scope }: Props) {
                   aria-label={`${t('ai.skills.enabled')}: ${row.name}`}
                 />
                 <Button
-                  type="button" variant="ghost" size="sm" disabled={busy}
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={busy}
+                  onClick={() => openEditDialog(row)}
+                  aria-label={`${t('common.edit')}: ${row.name}`}
+                >
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={busy}
                   onClick={() => void remove(row)}
                   aria-label={`${t('common.delete')}: ${row.name}`}
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </Button>
-              </>
+              </div>
             )}
           </li>
         ))}
@@ -320,97 +366,100 @@ export function AiSkillManager({ scope }: Props) {
       </ul>
 
       {darfAendern && (
-        <div className="space-y-3 rounded-xl border border-outline-variant/40 bg-surface-container-low/35 p-4">
-          <div className="flex flex-wrap gap-3">
-            <label className="min-w-[10rem] flex-1 space-y-1.5">
-              <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('ai.skills.key')}
-              </span>
-              <input
-                className="msm-input" maxLength={64} value={draft.skill_key} disabled={busy || editingId !== null}
-                onChange={(event) => setDraft({ ...draft, skill_key: event.target.value })}
-                placeholder="valheim-ram"
-                aria-label={t('ai.skills.key')}
-              />
-              {/* Der Schlüssel ist das einzige Feld mit einer Formatregel und war
-                  das einzige ohne Hinweis — der Satz dazu lag ungenutzt in den
-                  Sprachdateien. Ohne ihn erfährt man die Regel erst aus der
-                  Fehlermeldung des Backends. */}
-              <span className="block text-xs text-on-surface-variant">{t('ai.skills.keyHint')}</span>
-            </label>
-            <label className="min-w-[10rem] flex-1 space-y-1.5">
-              <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('common.name')}
-              </span>
-              <input
-                className="msm-input" maxLength={100} value={draft.name} disabled={busy}
-                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-                aria-label={t('common.name')}
-              />
-            </label>
-          </div>
+        <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open) closeDialog() }}>
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>
+                {editingId === null ? t('ai.skills.add') : t('ai.skills.editTitle')}
+              </DialogTitle>
+              <DialogDescription>
+                {beschreibung}
+              </DialogDescription>
+            </DialogHeader>
 
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('common.description')}
-            </span>
-            <input
-              className="msm-input" maxLength={500} value={draft.description} disabled={busy}
-              onChange={(event) => setDraft({ ...draft, description: event.target.value })}
-              aria-label={t('common.description')}
-            />
-            <span className="block text-xs text-on-surface-variant">{t('ai.skills.descriptionHint')}</span>
-          </label>
+            <div className="space-y-3 pt-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1.5">
+                  <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                    {t('ai.skills.key')}
+                  </span>
+                  <input
+                    className="msm-input" maxLength={64} value={draft.skill_key} disabled={busy || editingId !== null}
+                    onChange={(event) => setDraft({ ...draft, skill_key: event.target.value })}
+                    placeholder="valheim-ram"
+                    aria-label={t('ai.skills.key')}
+                  />
+                  <span className="block text-xs text-on-surface-variant">{t('ai.skills.keyHint')}</span>
+                </label>
+                <label className="space-y-1.5">
+                  <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                    {t('common.name')}
+                  </span>
+                  <input
+                    className="msm-input" maxLength={100} value={draft.name} disabled={busy}
+                    onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                    aria-label={t('common.name')}
+                  />
+                </label>
+              </div>
 
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {t('ai.skills.body')}
-            </span>
-            <textarea
-              className="msm-input min-h-[10rem] font-mono text-xs"
-              maxLength={12_000} value={draft.body} disabled={busy}
-              onChange={(event) => setDraft({ ...draft, body: event.target.value })}
-              aria-label={t('ai.skills.body')}
-            />
-            <span className="block text-xs text-on-surface-variant">{t('ai.skills.bodyHint')}</span>
-          </label>
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('common.description')}
+                </span>
+                <input
+                  className="msm-input" maxLength={500} value={draft.description} disabled={busy}
+                  onChange={(event) => setDraft({ ...draft, description: event.target.value })}
+                  aria-label={t('common.description')}
+                />
+                <span className="block text-xs text-on-surface-variant">{t('ai.skills.descriptionHint')}</span>
+              </label>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-outline-variant/40 bg-surface-container/40 px-3 py-2.5 cursor-pointer">
-            <Checkbox
-              className="mt-0.5"
-              checked={draft.always_active}
-              disabled={busy}
-              onCheckedChange={(checked) => setDraft({ ...draft, always_active: checked })}
-              aria-label={t('ai.skills.alwaysActive')}
-            />
-            <span className="space-y-0.5">
-              <span className="block text-xs font-medium text-on-surface">
-                {t('ai.skills.alwaysActive')}
-              </span>
-              <span className="block text-xs text-on-surface-variant">
-                {t('ai.skills.alwaysActiveHint')}
-              </span>
-            </span>
-          </label>
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                  {t('ai.skills.body')}
+                </span>
+                <textarea
+                  className="msm-input min-h-[10rem] font-mono text-xs"
+                  maxLength={12_000} value={draft.body} disabled={busy}
+                  onChange={(event) => setDraft({ ...draft, body: event.target.value })}
+                  aria-label={t('ai.skills.body')}
+                />
+                <span className="block text-xs text-on-surface-variant">{t('ai.skills.bodyHint')}</span>
+              </label>
 
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={busy || !valid} onClick={() => void save()}>
-              {editingId === null
-                ? <Plus className="h-4 w-4" aria-hidden="true" />
-                : <Save className="h-4 w-4" aria-hidden="true" />}
-              {editingId === null ? t('ai.skills.add') : t('common.save')}
-            </Button>
-            {editingId !== null && (
-              <Button
-                type="button" variant="secondary" disabled={busy}
-                onClick={() => { setDraft({ ...EMPTY_DRAFT }); setEditingId(null) }}
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-                {t('common.cancel')}
-              </Button>
-            )}
-          </div>
-        </div>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-outline-variant/40 bg-surface-container/40 px-3 py-2.5">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={draft.always_active}
+                  disabled={busy}
+                  onCheckedChange={(checked) => setDraft({ ...draft, always_active: checked })}
+                  aria-label={t('ai.skills.alwaysActive')}
+                />
+                <span className="space-y-0.5">
+                  <span className="block text-xs font-medium text-on-surface">
+                    {t('ai.skills.alwaysActive')}
+                  </span>
+                  <span className="block text-xs text-on-surface-variant">
+                    {t('ai.skills.alwaysActiveHint')}
+                  </span>
+                </span>
+              </label>
+
+              <div className="flex flex-wrap justify-end gap-2 border-t border-outline-variant/25 pt-3">
+                <Button type="button" variant="secondary" disabled={busy} onClick={closeDialog}>
+                  {t('common.cancel')}
+                </Button>
+                <Button type="button" disabled={busy || !valid} onClick={() => void save()}>
+                  {editingId === null
+                    ? <Plus className="h-4 w-4" aria-hidden="true" />
+                    : <Save className="h-4 w-4" aria-hidden="true" />}
+                  {editingId === null ? t('ai.skills.add') : t('common.save')}
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </AiKnowledgeShell>
   )

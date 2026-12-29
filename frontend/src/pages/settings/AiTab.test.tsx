@@ -13,7 +13,13 @@ vi.mock('./AiContextSettings', () => ({ AiContextSettings: () => null }))
 vi.mock('./AiMemorySearchSettings', () => ({ AiMemorySearchSettings: () => null }))
 vi.mock('./AiCostSettings', () => ({ AiCostSettings: () => null }))
 vi.mock('./AiGuardianSettings', () => ({ AiGuardianSettings: () => null }))
-vi.mock('./AiWebSearchSettings', () => ({ AiWebSearchSettings: () => null }))
+vi.mock('./AiWebSearchSettings', () => ({
+  AiWebSearchSettings: ({ onOpenSearchEngineTab }: { onOpenSearchEngineTab?: () => void }) => (
+    <button type="button" data-testid="open-search-engine" onClick={onOpenSearchEngineTab}>
+      Suchmaschine öffnen
+    </button>
+  ),
+}))
 vi.mock('./AiSatelliteSettings', () => ({ AiSatelliteSettings: () => null }))
 vi.mock('./AiMapTilerSettings', () => ({ AiMapTilerSettings: () => null }))
 vi.mock('./AiTomTomSettings', () => ({ AiTomTomSettings: () => null }))
@@ -62,8 +68,17 @@ describe('AiTab', () => {
 
   it('rendert Skills und Memory im Reiter Features panelweit', () => {
     render(<MemoryRouter><AiTab initialTab="features" /></MemoryRouter>)
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('aiSettings.featureSections.skills') }))
     expect(screen.getByTestId('skills')).toHaveAttribute('data-scope', 'panel')
+    fireEvent.click(screen.getByRole('tab', { name: i18n.t('aiSettings.featureSections.memory') }))
     expect(screen.getByTestId('memory')).toHaveAttribute('data-scope', 'panel')
+  })
+
+  it('wechselt aus Integrationen direkt in den Tab Suchmaschine', () => {
+    render(<MemoryRouter><AiTab initialTab="features" /></MemoryRouter>)
+    fireEvent.click(screen.getByTestId('open-search-engine'))
+    expect(screen.getByRole('tab', { name: i18n.t('settings.tabs.searchEngine') }))
+      .toHaveAttribute('aria-selected', 'true')
   })
 
   it('wechselt zwischen Reitern und sperrt ohne Leserecht', () => {

@@ -752,6 +752,7 @@
       "toolModeCodeLabel": "Code Mode (search + execute)",
       "toolModeCodeDesc": "The model only sees two tools (search and execute), discovers all allowed panel and MCP tools itself (including large connectors), and runs Python code inside an isolated offline Docker sandbox. This keeps the prompt cache stable and reduces token cost on long tasks.",
       "toolModeSecurityNote": "Security stays identical in both modes: RBAC permissions, autonomy mode, and confirmations for critical actions remain enforced server-side. Code Mode requires an active container runtime (rootless Docker) and fails closed without it.",
+      "advancedLimitsToggle": "Advanced worker & loop-guard limits",
       "saved": "Agent and safety limits saved.",
       "errors": {
         "load": "Agent and safety limits could not be loaded.",
@@ -759,10 +760,10 @@
       }
     },
     "guardian": {
-      "title": "Guardian engine & AI integration",
-      "description": "Controls whether the AI can interact with the Guardian Engine and suggest repairs. When disabled, Guardian operates independently without AI. No tokens are consumed and Guardian tools are omitted from chat.",
-      "statusEnabled": "AI integration active",
-      "statusDisabled": "AI integration disabled (isolated)",
+      "title": "Guardian engine & AI",
+      "description": "Lets the AI inspect Guardian incidents and propose fixes. When off, Guardian runs isolated without token usage.",
+      "statusEnabled": "Active",
+      "statusDisabled": "Isolated",
       "saved": "Guardian AI setting saved.",
       "errors": {
         "load": "Failed to load Guardian setting.",
@@ -770,13 +771,39 @@
       }
     },
     "tabsAriaLabel": "AI settings sections",
+    "providerSectionsAriaLabel": "AI provider sections",
+    "providerSections": {
+      "access": "Connections",
+      "router": "Singra Router",
+      "system": "System & Runtime"
+    },
+    "featureSectionsAriaLabel": "Feature and knowledge sections",
+    "featureSections": {
+      "integrations": "Integrations",
+      "skills": "Skills & Learning",
+      "memory": "Memory"
+    },
+    "system": {
+      "title": "System & Runtime",
+      "description": "Tool mode, context compaction, and semantic memory search."
+    },
+    "integrations": {
+      "coreTitle": "Core features",
+      "geoTitle": "Maps & Geodata",
+      "geoDescription": "Optional API keys for satellite imagery, maps, and traffic data.",
+      "connected": "Connected",
+      "optional": "Optional",
+      "configure": "Configure",
+      "collapse": "Collapse"
+    },
+    "ruleHelpToggle": "How quotas are calculated",
     "subtabs": {
       "providers": "AI providers",
       "features": "Features & knowledge",
       "limits": "Roles & limits",
       "usage": "Usage & costs"
     },
-    "movedToRolesHint": "Per-role AI limits are now managed centrally in Roles management.",
+    "movedToRolesHint": "Per-role AI limits are managed centrally in Roles management.",
     "openRolesLink": "Open roles"
   },
   "ai": {
@@ -785,9 +812,19 @@
     "betaNoticeMobile": "Beta: errors possible",
     "providers": {
       "title": "AI providers",
-      "description": "Pick a supported provider and a model from its catalog. Provider and API key are visible to panel administrators only.",
+      "description": "Manage providers and models for chat, voice, and specialized roles.",
       "add": "Add provider",
       "empty": "No AI provider is configured yet.",
+      "allModelsShort": "All models",
+      "modelsShort": "model(s)",
+      "pricingToggle": "Prices per 1M tokens ({{currency}})",
+      "pricingSet": "Set",
+      "formTabsAriaLabel": "Provider sections",
+      "formTabs": {
+        "connection": "Connection",
+        "models": "Models & roles",
+        "voice": "Voice & live"
+      },
       "model": "Default model",
       "operatorKey": "API key",
       "keyConfigured": "Key configured ({{hint}}); leave empty to keep it",
@@ -993,6 +1030,8 @@
           "false": "No (text only)"
         },
         "supportsVisionHint": "Overrides vision detection if /models on the target server omits image capabilities.",
+        "advancedSection": "Advanced endpoint options",
+        "advancedOverrides": "Advanced model overrides (optional)",
         "noRealtimeNote": "Realtime live voice is intentionally disabled for custom providers because no vendor-neutral local streaming standard exists. Chat and Whisper transcription (/audio/transcriptions) work normally."
       }
     },
@@ -1229,6 +1268,7 @@
       "pending": "awaiting approval",
       "readOnly": "Built-in skills cannot be edited directly. Create a panel-wide skill with the same key to override or disable them.",
       "add": "New skill",
+      "editTitle": "Edit skill",
       "key": "Key",
       "keyHint": "Lowercase letters, digits, hyphens. For example valheim-ram.",
       "descriptionHint": "What the skill does AND when it applies. This line alone decides whether Singra finds it.",
@@ -1304,6 +1344,8 @@
       "statusActive": "Active",
       "statusNoModels": "Active, no model assigned yet",
       "statusOff": "Off",
+      "collapsedHint": "Router is disabled and has no models assigned yet.",
+      "configurePools": "Configure pools",
       "noConfiguredProviders": "Configure at least one active chat provider first so models appear here.",
       "emptyPool": "No models assigned yet.",
       "unavailable": "Provider inactive",
@@ -2667,6 +2709,18 @@
       "mineCost": "Last 30 days: {{requests}} requests, {{cost}} in cost.",
       "voiceMinutes": "Voice minutes · 30 days",
       "dictationMinutes": "Dictation minutes · 30 days",
+      "viewsAriaLabel": "Usage and requests view",
+      "views": {
+        "users": "By user",
+        "events": "Requests"
+      },
+      "kpi": {
+        "cost": "Cost (30 days)",
+        "tokens": "Tokens (30 days)",
+        "activity": "Requests (30 days)",
+        "usersCount_one": "{{count}} active user",
+        "usersCount_other": "{{count}} active users"
+      },
       "errors": {
         "load": "AI usage could not be loaded."
       },
@@ -6610,6 +6664,8 @@
       "datePlaceholder": "DD.MM.",
       "timePlaceholder": "HH:MM",
       "statusOff": "Off",
+      "collapsedHint": "Router is disabled and has no models assigned yet.",
+      "configurePools": "Configure pools",
       "statusAlways": "Always on",
       "statusInactive": "Inactive",
       "scheduleHint": "Both boundaries are inclusive. Windows across the turn of the year are allowed.",

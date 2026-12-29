@@ -18,9 +18,11 @@ import { toast } from '@/stores/toastStore'
 export function AiWebSearchSettings({
   canWrite,
   onOpenSearchEngineTab,
+  embedded = false,
 }: {
   canWrite: boolean
   onOpenSearchEngineTab?: () => void
+  embedded?: boolean
 }) {
   const { t } = useTranslation()
   const [aiEnabled, setAiEnabled] = useState(true)
@@ -77,6 +79,47 @@ export function AiWebSearchSettings({
   }
 
   if (loading) return null
+
+  if (embedded) {
+    return (
+      <div className="space-y-3 py-4" aria-labelledby="ai-web-search-title">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Globe className="h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
+              <h4 id="ai-web-search-title" className="text-sm font-semibold text-on-surface">
+                {t('ai.webSearch.title')}
+              </h4>
+              <Badge variant={aiEnabled && searchEngineConfigured ? 'success' : 'default'}>
+                {aiEnabled ? t('ai.webSearch.aiAccessActive') : t('ai.webSearch.aiAccessDisabled')}
+              </Badge>
+            </div>
+            <p className="max-w-2xl text-xs text-on-surface-variant">{t('ai.webSearch.aiToggleDescription')}</p>
+          </div>
+          <Switch
+            checked={aiEnabled}
+            disabled={!canWrite || busy}
+            onCheckedChange={(next) => void toggleAiWebSearch(next)}
+            aria-label={t('ai.webSearch.aiToggleLabel')}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-variant">
+          <span className="inline-flex items-center gap-1.5">
+            <Search className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+            {t('ai.webSearch.centralConfigInfo', {
+              sources: [sidecarRunning ? 'SearXNG' : null, hasBrave ? 'Brave API' : null]
+                .filter(Boolean)
+                .join(' · ') || 'Maunting Search',
+            })}
+          </span>
+          <Button type="button" variant="secondary" size="sm" onClick={openSearchTab}>
+            <span>{t('ai.webSearch.openSearchEngineSettings')}</span>
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <section className="msm-card space-y-4 p-6" aria-labelledby="ai-web-search-title">

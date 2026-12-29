@@ -85,19 +85,22 @@ describe('AiSkillManager', () => {
     // getippt hat.
     render(<AiSkillManager scope={panel} />)
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Neuer Skill' }))
     expect(await screen.findByText('Kleinbuchstaben, Ziffern, Bindestriche. Zum Beispiel valheim-ram.'))
       .toBeInTheDocument()
 
+    const dialog = screen.getByRole('dialog')
     fireEvent.change(screen.getByLabelText('Schlüssel'), { target: { value: 'Valheim RAM' } })
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Valheim RAM' } })
     fireEvent.change(screen.getByLabelText('Beschreibung'), { target: { value: 'Wenn es ruckelt.' } })
     fireEvent.change(screen.getByLabelText('Vorgehensweise'), { target: { value: 'Arbeitsspeicher prüfen.' } })
     // Das Leerzeichen überlebt `toLowerCase()` — das Backend nähme den Schlüssel
     // nicht an, also darf der Knopf gar nicht erst klickbar sein.
-    expect(screen.getByRole('button', { name: 'Neuer Skill' })).toBeDisabled()
+    const submitBtn = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent?.includes('Neuer Skill'))!
+    expect(submitBtn).toBeDisabled()
 
     fireEvent.change(screen.getByLabelText('Schlüssel'), { target: { value: 'valheim-ram-neu' } })
-    expect(screen.getByRole('button', { name: 'Neuer Skill' })).toBeEnabled()
+    expect(submitBtn).toBeEnabled()
   })
 
   it('behält das Suchfeld, wenn die Liste unter die Schwelle schrumpft', async () => {
@@ -132,12 +135,15 @@ describe('AiSkillManager', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Immer im Kontext aktiv: Valheim-RAM' }))
     await waitFor(() => expect(aiApi.toggleSkillAlwaysActive).toHaveBeenCalledWith('1', true))
 
+    fireEvent.click(screen.getByRole('button', { name: 'Neuer Skill' }))
+    const dialog = await screen.findByRole('dialog')
     fireEvent.change(screen.getByLabelText('Schlüssel'), { target: { value: 'i-have-adhd' } })
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'ADHS Stil' } })
     fireEvent.change(screen.getByLabelText('Beschreibung'), { target: { value: 'Antwortstil' } })
     fireEvent.change(screen.getByLabelText('Vorgehensweise'), { target: { value: 'Immer zuerst die Aktion nennen.' } })
     fireEvent.click(screen.getByLabelText('Immer im Kontext aktiv'))
-    fireEvent.click(screen.getByRole('button', { name: 'Neuer Skill' }))
+    const submitBtn = Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent?.includes('Neuer Skill'))!
+    fireEvent.click(submitBtn)
 
     await waitFor(() => expect(aiApi.saveSkill).toHaveBeenCalledWith(expect.objectContaining({
       skill_key: 'i-have-adhd',

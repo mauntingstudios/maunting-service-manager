@@ -53,6 +53,7 @@ const initialConfig: AiRouterConfig = {
 describe('AiRouterSettingsCard', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('de')
+    window.localStorage.clear()
     useToastStore.setState({ toasts: [] })
     vi.mocked(aiApi.getRouterConfig).mockReset()
     vi.mocked(aiApi.updateRouterConfig).mockReset()
@@ -88,7 +89,16 @@ describe('AiRouterSettingsCard', () => {
     render(<AiRouterSettingsCard canWrite />)
 
     await screen.findByText('Singra Router')
-    expect(screen.getByText('google/gemini-2.5-flash')).toBeInTheDocument()
+    // Stufen starten eingeklappt.
+    expect(screen.queryByRole('button', { name: /Kostenlos-Markierung für google\/gemini-2\.5-flash/i })).not.toBeInTheDocument()
+
+    // Leicht (Eco) aufklappen (wird in localStorage gespeichert).
+    fireEvent.click(screen.getByRole('button', { name: /Leicht \(Eco\)/i }))
+    expect(JSON.parse(window.localStorage.getItem('msm.ai.router.openTiers') ?? '{}').eco).toBe(true)
+    expect(await screen.findByText('google/gemini-2.5-flash')).toBeInTheDocument()
+
+    // Mittel (Standard) aufklappen für das Hinzufügen eines Modells.
+    fireEvent.click(screen.getByRole('button', { name: /Mittel \(Standard\)/i }))
 
     // Routing-Strategie auf "Immer erst kostenlose Modelle" umstellen
     fireEvent.click(screen.getByRole('button', { name: /Routing-Strategie/i }))

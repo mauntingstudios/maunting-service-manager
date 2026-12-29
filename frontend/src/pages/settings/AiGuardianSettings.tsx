@@ -16,7 +16,7 @@ import { toast } from '@/stores/toastStore'
  * isoliert und autark ohne KI — es werden keine KI-Token verbraucht, keine automatischen
  * Heilungsläufe gestartet und im Chat stehen keine Guardian-Werkzeuge bereit.
  */
-export function AiGuardianSettings({ canWrite }: { canWrite: boolean }) {
+export function AiGuardianSettings({ canWrite, embedded = false }: { canWrite: boolean; embedded?: boolean }) {
   const { t } = useTranslation()
   const [enabled, setEnabled] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -57,6 +57,37 @@ export function AiGuardianSettings({ canWrite }: { canWrite: boolean }) {
   }
 
   if (loading) return null
+
+  if (embedded) {
+    return (
+      <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between" aria-labelledby="ai-guardian-settings-title">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <h4 id="ai-guardian-settings-title" className="text-sm font-semibold text-on-surface">
+              {t('aiSettings.guardian.title')}
+            </h4>
+          </div>
+          <p className="max-w-2xl text-xs text-on-surface-variant">
+            {t('aiSettings.guardian.description')}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          <span className="text-xs font-medium text-on-surface-variant">
+            {enabled
+              ? t('aiSettings.guardian.statusEnabled')
+              : t('aiSettings.guardian.statusDisabled')}
+          </span>
+          <Switch
+            checked={enabled}
+            disabled={!canWrite || busy}
+            onCheckedChange={toggle}
+            aria-label={t('aiSettings.guardian.title')}
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <section className="msm-card space-y-4 p-6" aria-labelledby="ai-guardian-settings-title">

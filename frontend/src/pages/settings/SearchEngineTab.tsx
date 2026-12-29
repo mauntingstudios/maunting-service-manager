@@ -198,17 +198,17 @@ export function SearchEngineTab() {
           sidecarRunning ? (
             <div
               data-testid="searxng-sidecar-status"
-              className="flex items-center gap-2 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success"
+              className="flex items-center gap-2 rounded-lg border border-status-success/30 bg-status-success/10 px-3 py-2 text-xs text-status-success"
             >
-              <span className="h-2 w-2 rounded-full bg-success animate-pulse" aria-hidden="true" />
+              <span className="h-2 w-2 rounded-full bg-status-success animate-pulse" aria-hidden="true" />
               <span>{t('ai.webSearch.sidecarActive', { url: defaultSearxngUrl })}</span>
             </div>
           ) : (
             <div
               data-testid="searxng-sidecar-status"
-              className="flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning"
+              className="flex items-center gap-2 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning"
             >
-              <span className="h-2 w-2 rounded-full bg-warning" aria-hidden="true" />
+              <span className="h-2 w-2 rounded-full bg-status-warning" aria-hidden="true" />
               <span>{t('ai.webSearch.sidecarInactive', { url: defaultSearxngUrl })}</span>
             </div>
           )
@@ -277,7 +277,7 @@ export function SearchEngineTab() {
         {!isDefaultSearxng && (
           <div
             data-testid="custom-searxng-api-guard"
-            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-warning/35 bg-warning/10 p-4"
+            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-status-warning/35 bg-status-warning/10 p-4"
           >
             <div className="max-w-2xl space-y-1">
               <div className="text-sm font-semibold text-on-surface">

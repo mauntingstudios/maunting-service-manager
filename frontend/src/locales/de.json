@@ -752,6 +752,7 @@
       "toolModeCodeLabel": "Code Mode (search + execute)",
       "toolModeCodeDesc": "Das Modell sieht nur zwei Werkzeuge (search und execute), durchsucht selbst alle erlaubten Panel- und MCP-Werkzeuge (auch bei großen Konnektoren) und führt Python-Code in einer isolierten Offline-Docker-Sandbox aus. Das hält den Prompt-Cache stabil und spart bei großen Aufgaben spürbar Tokens und Kosten.",
       "toolModeSecurityNote": "Sicherheit in beiden Modi identisch: Berechtigungen (RBAC), Autonomie-Modus und Bestätigungspflichten für kritische Aktionen gelten unverändert. Code Mode benötigt eine aktive Container-Runtime (Rootless Docker); ohne Container bricht execute sicher ab (kein Host-Fallback).",
+      "advancedLimitsToggle": "Erweiterte Grenzen für Worker & Schleifenschutz",
       "saved": "Agenten- und Sicherheitsgrenzen gespeichert.",
       "errors": {
         "load": "Agenten- und Sicherheitsgrenzen konnten nicht geladen werden.",
@@ -759,10 +760,10 @@
       }
     },
     "guardian": {
-      "title": "Guardian-Engine & KI-Integration",
-      "description": "Steuert, ob die KI mit der Guardian-Engine interagieren und Reparaturen vorschlagen darf. Ohne KI-Integration arbeitet Guardian eigenständig; es werden keine Tokens verbraucht und keine Guardian-Werkzeuge im Chat angeboten.",
-      "statusEnabled": "KI-Integration aktiv",
-      "statusDisabled": "KI-Integration deaktiviert (isoliert)",
+      "title": "Guardian-Engine & KI",
+      "description": "Erlaubt der KI, Guardian-Vorfälle zu lesen und Reparaturen vorzuschlagen. Deaktiviert arbeitet Guardian isoliert ohne Tokenverbrauch.",
+      "statusEnabled": "Aktiv",
+      "statusDisabled": "Isoliert",
       "saved": "Guardian-KI-Einstellung gespeichert.",
       "errors": {
         "load": "Guardian-Einstellung konnte nicht geladen werden.",
@@ -770,13 +771,39 @@
       }
     },
     "tabsAriaLabel": "KI-Einstellungen Bereiche",
+    "providerSectionsAriaLabel": "Bereiche der KI-Anbieter",
+    "providerSections": {
+      "access": "Zugänge",
+      "router": "Singra Router",
+      "system": "System & Betrieb"
+    },
+    "featureSectionsAriaLabel": "Bereiche für Funktionen und Wissen",
+    "featureSections": {
+      "integrations": "Integrationen",
+      "skills": "Skills & Lernen",
+      "memory": "Gedächtnis"
+    },
+    "system": {
+      "title": "System & Betrieb",
+      "description": "Werkzeugmodus, Kontext-Kompaktierung und Bedeutungssuche."
+    },
+    "integrations": {
+      "coreTitle": "Kern-Funktionen",
+      "geoTitle": "Karten & Geodaten",
+      "geoDescription": "Optionale API-Schlüssel für Satelliten-, Karten- und Verkehrsdaten.",
+      "connected": "Verbunden",
+      "optional": "Optional",
+      "configure": "Einrichten",
+      "collapse": "Zuklappen"
+    },
+    "ruleHelpToggle": "Wie Kontingente berechnet werden",
     "subtabs": {
       "providers": "KI-Anbieter",
       "features": "Funktionen & Wissen",
       "limits": "Rollen & Kontingente",
       "usage": "Verbrauch & Kosten"
     },
-    "movedToRolesHint": "Die KI-Limits je Rolle werden jetzt zentral in der Rollenverwaltung gepflegt.",
+    "movedToRolesHint": "Die KI-Limits je Rolle werden zentral in der Rollenverwaltung gepflegt.",
     "openRolesLink": "Zur Rollenverwaltung"
   },
   "ai": {
@@ -785,9 +812,19 @@
     "betaNoticeMobile": "Beta: Fehler möglich",
     "providers": {
       "title": "KI-Provider",
-      "description": "Unterstützten Anbieter und ein Modell aus dessen Katalog wählen. Anbieter und API-Key sind nur für Panel-Administratoren sichtbar.",
+      "description": "Anbieter und Modelle für Chat, Sprache und Spezialrollen verwalten.",
       "add": "Provider hinzufügen",
       "empty": "Noch kein KI-Provider konfiguriert.",
+      "allModelsShort": "Alle Modelle",
+      "modelsShort": "Modell(e)",
+      "pricingToggle": "Preise je Mio. Tokens ({{currency}})",
+      "pricingSet": "Hinterlegt",
+      "formTabsAriaLabel": "Bereiche des Providers",
+      "formTabs": {
+        "connection": "Verbindung",
+        "models": "Modelle & Rollen",
+        "voice": "Sprache & Live"
+      },
       "model": "Standardmodell",
       "operatorKey": "API-Key",
       "keyConfigured": "Key konfiguriert ({{hint}}); leer lassen, um ihn beizubehalten",
@@ -993,6 +1030,8 @@
           "false": "Nein (nur Text)"
         },
         "supportsVisionHint": "Überschreibt die Bilderkennung, falls /models am Zielserver keine Vision-Fähigkeiten ausweist.",
+        "advancedSection": "Erweiterte Endpunkt-Optionen",
+        "advancedOverrides": "Erweiterte Modellgrenzen (optional)",
         "noRealtimeNote": "Echtzeit-Live-Voice ist für Custom-Provider bewusst nicht verfügbar, da kein herstellerübergreifender lokaler Streaming-Standard existiert. Chat und Whisper-Transkription (/audio/transcriptions) funktionieren regulär."
       }
     },
@@ -1229,6 +1268,7 @@
       "pending": "wartet auf Freigabe",
       "readOnly": "Integrierte Skills können nicht direkt geändert werden. Lege einen panelweiten Skill mit demselben Schlüssel an, um sie zu überschreiben, oder schalte sie ab.",
       "add": "Neuer Skill",
+      "editTitle": "Skill bearbeiten",
       "key": "Schlüssel",
       "keyHint": "Kleinbuchstaben, Ziffern, Bindestriche. Zum Beispiel valheim-ram.",
       "descriptionHint": "Was der Skill tut UND wann er passt. Nur diese Zeile entscheidet, ob Singra ihn findet.",
@@ -1304,6 +1344,8 @@
       "statusActive": "Aktiv",
       "statusNoModels": "Aktiv, aber noch kein Modell im Pool",
       "statusOff": "Aus",
+      "collapsedHint": "Router ist deaktiviert und hat noch keine Modelle.",
+      "configurePools": "Pools konfigurieren",
       "noConfiguredProviders": "Richte zuerst mindestens einen aktiven Chat-Provider ein, damit Modelle hier zugewiesen werden können.",
       "emptyPool": "Noch kein Modell zugewiesen.",
       "unavailable": "Provider inaktiv",
@@ -2667,6 +2709,18 @@
       "mineCost": "Letzte 30 Tage: {{requests}} Anfragen, {{cost}} Kosten.",
       "voiceMinutes": "Sprachminuten · 30 Tage",
       "dictationMinutes": "Diktierminuten · 30 Tage",
+      "viewsAriaLabel": "Ansicht Verbrauch und Einzelabrufe",
+      "views": {
+        "users": "Nach Nutzer",
+        "events": "Einzelabrufe"
+      },
+      "kpi": {
+        "cost": "Kosten (30 Tage)",
+        "tokens": "Tokens (30 Tage)",
+        "activity": "Anfragen (30 Tage)",
+        "usersCount_one": "{{count}} aktiver Nutzer",
+        "usersCount_other": "{{count}} aktive Nutzer"
+      },
       "errors": {
         "load": "KI-Nutzung konnte nicht geladen werden."
       },
@@ -6610,6 +6664,8 @@
       "datePlaceholder": "TT.MM.",
       "timePlaceholder": "HH:MM",
       "statusOff": "Aus",
+      "collapsedHint": "Router ist deaktiviert und hat noch keine Modelle.",
+      "configurePools": "Pools konfigurieren",
       "statusAlways": "Immer an",
       "statusInactive": "Inaktiv",
       "scheduleHint": "Beide Grenzen sind einschließlich. Fenster über den Jahreswechsel sind erlaubt.",

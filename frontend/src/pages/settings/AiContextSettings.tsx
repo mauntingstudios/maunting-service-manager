@@ -23,7 +23,7 @@ import { toast } from '@/stores/toastStore'
  * gefaltet. Das Budget, auf das er sich bezieht, ist dagegen sehr wohl
  * rollenabhängig — es kommt aus `ai_context_window`.
  */
-export function AiContextSettings({ canWrite }: { canWrite: boolean }) {
+export function AiContextSettings({ canWrite, embedded = false }: { canWrite: boolean; embedded?: boolean }) {
   const { t } = useTranslation()
   const [state, setState] = useState<AiContextPolicy | null>(null)
   const [busy, setBusy] = useState(false)
@@ -63,6 +63,35 @@ export function AiContextSettings({ canWrite }: { canWrite: boolean }) {
   const stufen = Array.from(new Set([60, 65, 70, 75, 80, 85, 90, state.compaction_percent]))
     .filter((wert) => wert >= state.min_percent && wert <= state.max_percent)
     .sort((links, rechts) => links - rechts)
+
+  if (embedded) {
+    return (
+      <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between" aria-labelledby="ai-context-title">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2">
+            <Gauge className="h-4 w-4 shrink-0 text-tertiary" aria-hidden="true" />
+            <h4 id="ai-context-title" className="text-sm font-semibold text-on-surface">
+              {t('ai.context.title')}
+            </h4>
+          </div>
+          <p className="max-w-2xl text-xs text-on-surface-variant">{t('ai.context.description')}</p>
+        </div>
+        <div className="w-full shrink-0 sm:w-56">
+          <Dropdown
+            value={String(state.compaction_percent)}
+            onChange={(value) => void change(value)}
+            options={stufen.map((wert) => ({
+              value: String(wert),
+              label: t('ai.context.percent', { percent: wert }),
+              hint: t(`ai.context.hints.${wert}`, { defaultValue: '' }) || undefined,
+            }))}
+            disabled={!canWrite || busy}
+            aria-label={t('ai.context.threshold')}
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <section className="msm-card space-y-4 p-6" aria-labelledby="ai-context-title">

@@ -6,6 +6,21 @@ import { SanitizedApiError } from '@/api/client'
 import i18n from '@/i18n'
 import { AiProvidersSettings } from './AiProvidersSettings'
 
+async function openModelsTab() {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Modelle & Rollen' }))
+}
+
+async function openVoiceTab() {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Sprache & Live' }))
+}
+
+async function openRoleCard(name: RegExp) {
+  const button = await screen.findByRole('button', { name })
+  if (button.getAttribute('aria-expanded') === 'false') {
+    fireEvent.click(button)
+  }
+}
+
 vi.mock('@/api/ai', () => ({
   aiApi: {
     listProviderSettings: vi.fn(),
@@ -219,14 +234,8 @@ describe('AiProvidersSettings', () => {
 
   it('offers the models from the catalog instead of a free text field', async () => {
     render(<AiProvidersSettings canWrite />)
+    await openModelsTab()
 
-    // Ausgewaehlt statt getippt: ein Tippfehler fiel bisher erst beim
-    // Testaufruf auf, und ueber die Denkstufen wusste MSM so oder so nichts.
-    //
-    // Das Feld startet als Textfeld und wird erst zur Auswahl, wenn der
-    // Katalog da ist — ein `findBy` allein griffe die erste Fassung ab.
-    // Unser `Dropdown` statt eines nativen `<select>`: ein Knopf, der eine
-    // Listbox oeffnet. Am Knopf steht, was gewaehlt ist.
     await waitFor(() =>
       expect(screen.getByLabelText(/Standardmodell/i)).toHaveTextContent('anthropic/claude-opus-5'))
     expect(screen.getByLabelText(/Standardmodell/i).tagName).toBe('BUTTON')
@@ -253,6 +262,7 @@ describe('AiProvidersSettings', () => {
       shutdown_date: '2026-10-23',
     }])
     render(<AiProvidersSettings canWrite />)
+    await openModelsTab()
 
     expect(await screen.findByText(/Der Katalog sagt nicht, ob dieses Modell nachdenkt/))
       .toBeInTheDocument()
@@ -271,6 +281,7 @@ describe('AiProvidersSettings', () => {
     // schlechtere Antwort.
     vi.mocked(aiApi.listCatalogModels).mockRejectedValue(new Error('offline'))
     render(<AiProvidersSettings canWrite />)
+    await openModelsTab()
 
     // Erst belegen, dass es **versucht** wurde. Ohne diese Zusicherung ginge
     // der Test auch dann durch, wenn der Katalog gar nicht abgefragt wird —
@@ -292,6 +303,7 @@ describe('AiProvidersSettings', () => {
     // Der eigentliche Anlass: das Feld war ein Zaehler in ganzen Cent, und
     // zwischen 1 und 2 lag nichts. Ein Preis ist eine Dezimalzahl.
     render(<AiProvidersSettings canWrite />)
+    await openModelsTab()
     const preisFeld = await screen.findByLabelText(/Eingabe · EUR \/ 1 Mio\. Tokens/)
 
     fireEvent.change(preisFeld, { target: { value: '1,20' } })
@@ -334,6 +346,7 @@ describe('AiProvidersSettings', () => {
     ])
 
     render(<AiProvidersSettings canWrite />)
+    await openModelsTab()
 
     const uebernehmen = await screen.findByRole('button', { name: 'Übernehmen' })
     expect(screen.getByText(/MSM ist mit openai\/gpt-5\.6-luna erprobt/)).toBeInTheDocument()
@@ -390,6 +403,7 @@ describe('AiProvidersSettings', () => {
       vision: null,
     }])
     render(<AiProvidersSettings canWrite />)
+    await openVoiceTab()
 
     // Auswahl statt Textfeld, sobald der Katalog da ist — und am Knopf steht,
     // was gewaehlt ist.
@@ -424,12 +438,14 @@ describe('AiProvidersSettings', () => {
     // Und ein Anbieter ohne Modelliste wird gar nicht erst gefragt: die
     // Antwort waere immer leer, und der Hinweis darunter sagt bereits, warum.
     expect(aiApi.listCatalogModels).not.toHaveBeenCalled()
+    await openModelsTab()
     expect(screen.getByText(/keine Modelliste/i)).toBeInTheDocument()
     // Das Modell bleibt deshalb ein Textfeld — der Deployment-Name gehoert
     // hinein, und den kennt nur der Betreiber.
     expect(screen.getByLabelText(/Standardmodell/i).tagName).toBe('INPUT')
+    fireEvent.click(screen.getByRole('tab', { name: 'Verbindung' }))
 
-    fireEvent.change(feld, { target: { value: 'mein-ai-hub' } })
+    fireEvent.change(screen.getByLabelText('Azure-Ressourcenname'), { target: { value: 'mein-ai-hub' } })
     fireEvent.click(screen.getByRole('button', { name: 'Speichern' }))
 
     await waitFor(() => expect(aiApi.updateProvider).toHaveBeenCalledWith(7, expect.objectContaining({
@@ -506,6 +522,7 @@ describe('AiProvidersSettings', () => {
     ])
 
     const { container } = render(<AiProvidersSettings canWrite />)
+    await openVoiceTab()
 
     await waitFor(() => expect(screen.getByLabelText('Realtime-Modell')).toHaveTextContent('gpt-realtime'))
     expect(screen.getByLabelText('Realtime-Modell').tagName).toBe('BUTTON')
@@ -547,6 +564,7 @@ describe('AiProvidersSettings', () => {
     }])
 
     render(<AiProvidersSettings canWrite />)
+    await openVoiceTab()
     const reasoning = await screen.findByLabelText('Denkstufe')
     expect(reasoning).toHaveTextContent('Mittel')
     expect(reasoning).not.toBeDisabled()
@@ -592,6 +610,7 @@ describe('AiProvidersSettings', () => {
       expect(aiApi.findCatalogModel).toHaveBeenCalledWith('azure_openai', 'gpt-5.6-luna'))
 
     // Und damit steht die feste Stufe des Workers zur Wahl.
+    await openModelsTab()
     const stufe = await screen.findByLabelText('Feste Denkstufe')
     expect(stufe).toBeInTheDocument()
 
@@ -650,6 +669,7 @@ describe('AiProvidersSettings', () => {
       // turn_detection: ein Audiopreis oder eine Pausenerkennung wären hier
       // Felder ohne Wirkung.
       render(<AiProvidersSettings canWrite />)
+      await openVoiceTab()
 
       await waitFor(() => expect(screen.getByLabelText('Realtime-Modell')).toHaveTextContent('gpt-live-1'))
       expect(screen.getByRole('heading', { name: 'GPT-Live' })).toBeInTheDocument()
@@ -685,6 +705,7 @@ describe('AiProvidersSettings', () => {
       // („GPT-6 Sol and Luna support `none`"), GPT-5 mini denkt zwingend.
       const angebot = () => screen.getAllByRole('option').map((option) => option.textContent)
       render(<AiProvidersSettings canWrite />)
+      await openVoiceTab()
 
       const stufe = await screen.findByLabelText('Denkstufe')
       await waitFor(() => expect(stufe).toHaveTextContent('Sehr hoch'))
@@ -717,6 +738,7 @@ describe('AiProvidersSettings', () => {
       // Teilt den Namen, führt `v1/live/sessions` laut seiner Modellseite aber
       // ausdrücklich nicht — dieselbe Ausnahme wie in `sprachwege.py`.
       render(<AiProvidersSettings canWrite />)
+      await openVoiceTab()
 
       const modell = await screen.findByLabelText('Realtime-Modell')
       await waitFor(() => expect(modell).toHaveTextContent('gpt-live-1'))
@@ -730,6 +752,7 @@ describe('AiProvidersSettings', () => {
       // Beides fällt beim Wechsel weg, statt erst beim Speichern abgewiesen zu
       // werden — und mit dem Weg wechseln die Felder.
       render(<AiProvidersSettings canWrite />)
+      await openVoiceTab()
 
       const modell = await screen.findByLabelText('Realtime-Modell')
       await waitFor(() => expect(modell).toHaveTextContent('gpt-live-1'))
@@ -751,6 +774,8 @@ describe('AiProvidersSettings', () => {
       // „Wählt das Modell aus und fertig“ (Betreiber, 07.10.2026): kein
       // zweiter Klick auf den Schalter, damit das Gewählte auch gilt.
       render(<AiProvidersSettings canWrite />)
+      await openModelsTab()
+      await openRoleCard(/Gedächtnis/)
 
       const auswahl = await screen.findByRole('button', { name: 'Gedächtnis-Modell' })
       const schalter = screen.getByRole('switch', { name: 'Gedächtnis-Rolle aktiv' })
@@ -773,6 +798,7 @@ describe('AiProvidersSettings', () => {
         ...provider, memory_model: 'anthropic/claude-opus-5', memory_enabled: true,
       }])
       render(<AiProvidersSettings canWrite />)
+      await openModelsTab()
 
       const schalter = await screen.findByRole('switch', { name: 'Gedächtnis-Rolle aktiv' })
       await waitFor(() => expect(schalter).toHaveAttribute('aria-checked', 'true'))
@@ -789,6 +815,8 @@ describe('AiProvidersSettings', () => {
   describe('Suchzusammenfassung', () => {
     it('sperrt die Such-Denkstufe ohne Suchmodell und startet bei „Aus“', async () => {
       render(<AiProvidersSettings canWrite />)
+      await openModelsTab()
+      await openRoleCard(/Suchzusammenfassung/)
 
       const stufe = await screen.findByRole('button', { name: 'Denkstufe (Obergrenze)' })
       expect(stufe).toHaveTextContent('Aus (schnellste Antwort)')
@@ -800,6 +828,7 @@ describe('AiProvidersSettings', () => {
         ...provider, search_summary_model: 'anthropic/claude-opus-5', search_summary_enabled: true,
       }])
       render(<AiProvidersSettings canWrite />)
+      await openModelsTab()
 
       const stufe = await screen.findByRole('button', { name: 'Denkstufe (Obergrenze)' })
       await waitFor(() => expect(stufe).not.toBeDisabled())
@@ -820,6 +849,7 @@ describe('AiProvidersSettings', () => {
         search_summary_reasoning_effort: 'medium',
       }])
       render(<AiProvidersSettings canWrite />)
+      await openModelsTab()
 
       const stufe = await screen.findByRole('button', { name: 'Denkstufe (Obergrenze)' })
       await waitFor(() => expect(stufe).toHaveTextContent('Mittel'))
@@ -860,6 +890,7 @@ describe('AiProvidersSettings', () => {
       ])
 
       render(<AiProvidersSettings canWrite />)
+      await openModelsTab()
 
       const modellAuswahl = await screen.findByRole('button', { name: 'Standardmodell' })
       fireEvent.click(modellAuswahl)
@@ -956,6 +987,7 @@ describe('AiProvidersSettings', () => {
         undefined,
       ), { timeout: 2000 })
 
+      await openModelsTab()
       await waitFor(() =>
         expect(screen.getByRole('button', { name: 'Standardmodell' })).toHaveTextContent('qwen3:32b'))
 
@@ -1003,6 +1035,7 @@ describe('AiProvidersSettings', () => {
       ), { timeout: 2000 })
 
       // Katalog ist geladen, Standardmodell bleibt aber leer fuer dedizierte STT-Nutzung.
+      await openModelsTab()
       const modellButton = await screen.findByRole('button', { name: 'Standardmodell' })
       expect(modellButton).toHaveTextContent('Modell wählen …')
       expect(screen.getByLabelText('Modell für Gesprochenes')).toBeInTheDocument()
@@ -1031,6 +1064,7 @@ describe('AiProvidersSettings', () => {
       expect(aiApi.previewCustomCatalogModels).not.toHaveBeenCalled()
 
       fireEvent.change(urlFeld, { target: { value: 'http://127.0.0.1:8080/v1' } })
+      await openModelsTab()
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Lokale oder private Endpunkte sind deaktiviert'), { timeout: 2000 })
     })
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Bot } from 'lucide-react'
+import { Bot, ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { aiApi, type AiToolMode, type AiWorkerPolicy } from '@/api/ai'
@@ -36,7 +36,7 @@ function ausPolicy(policy: AiWorkerPolicy): Entwurf {
  * den Standardwert des autonomen Modus. Alle Grenzen gelten panelweit und
  * werden aus `services/ai_worker_limits.py` geliefert.
  */
-export function AiWorkerSettings({ canWrite }: { canWrite: boolean }) {
+export function AiWorkerSettings({ canWrite, embedded = false }: { canWrite: boolean; embedded?: boolean }) {
   const { t } = useTranslation()
   const [state, setState] = useState<AiWorkerPolicy | null>(null)
   const [entwurf, setEntwurf] = useState<Entwurf | null>(null)
@@ -145,18 +145,34 @@ export function AiWorkerSettings({ canWrite }: { canWrite: boolean }) {
     },
   ]
 
-  return (
-    <section className="msm-card space-y-4 p-6" aria-labelledby="ai-worker-title">
-      <div className="flex items-center gap-2">
-        <Bot className="h-5 w-5 text-tertiary" aria-hidden="true" />
-        <h3 id="ai-worker-title" className="font-headline text-title-lg font-semibold text-on-surface">
-          {t('aiSettings.worker.title')}
-        </h3>
-      </div>
-      <p className="max-w-3xl text-sm text-on-surface-variant">
-        {t('aiSettings.worker.description')}
-      </p>
+  const limitGrid = (
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {felder.map((feld) => (
+        <label key={feld.key} className="space-y-1.5">
+          <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+            {feld.label}
+          </span>
+          <NumberStepper
+            value={String(entwurf[feld.key])}
+            min={feld.min}
+            max={feld.max}
+            onValueChange={(wert) => {
+              const zahl = Number(wert)
+              if (Number.isFinite(zahl)) {
+                setEntwurf((jetzt) => (jetzt ? { ...jetzt, [feld.key]: zahl } : jetzt))
+              }
+            }}
+            disabled={!canWrite || busy}
+            aria-label={feld.label}
+          />
+          <span className="msm-field-help block">{feld.hint}</span>
+        </label>
+      ))}
+    </div>
+  )
 
+  const content = (
+    <>
       <div className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/40 p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
@@ -207,35 +223,57 @@ export function AiWorkerSettings({ canWrite }: { canWrite: boolean }) {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {felder.map((feld) => (
-          <label key={feld.key} className="space-y-1.5">
-            <span className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-              {feld.label}
-            </span>
-            <NumberStepper
-              value={String(entwurf[feld.key])}
-              min={feld.min}
-              max={feld.max}
-              onValueChange={(wert) => {
-                const zahl = Number(wert)
-                if (Number.isFinite(zahl)) {
-                  setEntwurf((jetzt) => (jetzt ? { ...jetzt, [feld.key]: zahl } : jetzt))
-                }
-              }}
-              disabled={!canWrite || busy}
-              aria-label={feld.label}
-            />
-            <span className="msm-field-help block">{feld.hint}</span>
-          </label>
-        ))}
-      </div>
+      {embedded ? (
+        <details className="group rounded-xl border border-outline-variant/25 bg-surface-container-low/30 px-4 py-2.5">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-on-surface-variant hover:text-on-surface [&::-webkit-details-marker]:hidden">
+            <span>{t('aiSettings.worker.advancedLimitsToggle')}</span>
+            <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="mt-4 pb-1">{limitGrid}</div>
+        </details>
+      ) : (
+        limitGrid
+      )}
 
       {canWrite && (
-        <Button type="button" disabled={busy || !veraendert} onClick={() => void speichern()}>
-          {busy ? t('common.loading') : t('common.save')}
-        </Button>
+        <div className="flex justify-end sm:justify-start">
+          <Button type="button" size="sm" disabled={busy || !veraendert} onClick={() => void speichern()}>
+            {busy ? t('common.loading') : t('common.save')}
+          </Button>
+        </div>
       )}
+    </>
+  )
+
+  if (embedded) {
+    return (
+      <div className="space-y-4 py-4" aria-labelledby="ai-worker-title">
+        <div className="flex items-center gap-2">
+          <Bot className="h-4 w-4 text-tertiary" aria-hidden="true" />
+          <h4 id="ai-worker-title" className="text-sm font-semibold text-on-surface">
+            {t('aiSettings.worker.title')}
+          </h4>
+        </div>
+        <p className="max-w-2xl text-xs text-on-surface-variant">
+          {t('aiSettings.worker.description')}
+        </p>
+        {content}
+      </div>
+    )
+  }
+
+  return (
+    <section className="msm-card space-y-4 p-6" aria-labelledby="ai-worker-title">
+      <div className="flex items-center gap-2">
+        <Bot className="h-5 w-5 text-tertiary" aria-hidden="true" />
+        <h3 id="ai-worker-title" className="font-headline text-title-lg font-semibold text-on-surface">
+          {t('aiSettings.worker.title')}
+        </h3>
+      </div>
+      <p className="max-w-3xl text-sm text-on-surface-variant">
+        {t('aiSettings.worker.description')}
+      </p>
+      {content}
     </section>
   )
 }
