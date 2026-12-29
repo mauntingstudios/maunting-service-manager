@@ -118,9 +118,11 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
       {
       target: { value: '19.99' },
     })
+    fireEvent.click(within(dialog).getByRole('tab', { name: i18n.t('passes.admin.dialogTabs.resources') }))
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldLifetimeSlots')), {
       target: { value: '12' },
     })
+    fireEvent.click(within(dialog).getByRole('tab', { name: i18n.t('passes.admin.dialogTabs.extras') }))
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldMaxCustomCosmetics')), {
       target: { value: '' },
     })
@@ -157,6 +159,7 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     )
 
     const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('tab', { name: i18n.t('passes.admin.dialogTabs.resources') }))
     const intervalInput = within(dialog).getByLabelText(
       i18n.t('passes.admin.fieldMonitoringMinInterval'),
     )
@@ -229,6 +232,11 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     render(<PlanFormDialog open onOpenChange={vi.fn()} initial={null} onSaved={vi.fn()} />)
     const dialog = await screen.findByRole('dialog')
 
+    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldName')), {
+      target: { value: 'KI Plus' },
+    })
+    fireEvent.click(within(dialog).getByRole('tab', { name: i18n.t('passes.admin.dialogTabs.ai') }))
+
     expect(within(dialog).getByText(i18n.t('passes.admin.fieldAiRouterOnlyHint'))).toBeInTheDocument()
     expect(within(dialog).getByText(i18n.t('passes.admin.fieldAiSoftCapHint'))).toBeInTheDocument()
     expect(within(dialog).getByText(i18n.t('passes.admin.modelAccessFallbackHint'))).toBeInTheDocument()
@@ -241,9 +249,6 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
       expect(within(dialog).queryByText(i18n.t('passes.admin.noAiRoleWarning'))).toBeNull(),
     )
 
-    fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldName')), {
-      target: { value: 'KI Plus' },
-    })
     fireEvent.change(within(dialog).getByLabelText(i18n.t('passes.admin.fieldAi5h')), {
       target: { value: '1000' },
     })
@@ -335,8 +340,10 @@ describe('PassAdminDialogs (Tarife & Benutzer-Moderation)', () => {
     )
 
     const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('tab', { name: i18n.t('passes.admin.dialogTabs.ai') }))
     const chip = await within(dialog).findByRole('button', { name: /openai\/gpt-4o/i })
     fireEvent.click(chip)
+    fireEvent.click(within(dialog).getByRole('tab', { name: i18n.t('passes.admin.dialogTabs.extras') }))
     fireEvent.click(
       within(dialog).getByRole('switch', { name: /Beim Abo-Ende behalten: Glanzrahmen/i }),
     )

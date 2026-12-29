@@ -16,13 +16,20 @@ import {
 const DASHBOARD_TABS_KEY_PREFIX = 'msm:dashboard-tabs:'
 const LOG_SCOPE = 'dashboardPreferences'
 
+const LEGACY_TAB_ALIASES: Readonly<Record<string, string>> = {
+  '/admin/ai-providers': '/settings?tab=ai',
+  '/settings?tab=general': '/settings',
+}
+
 function sanitizeTabList(raw: unknown): string[] | null {
   if (raw === null || raw === undefined) return null
   if (!Array.isArray(raw)) return null
   const seen = new Set<string>()
   const result: string[] = []
-  for (const entry of raw) {
-    if (typeof entry === 'string' && VALID_DASHBOARD_TABS.has(entry) && !seen.has(entry)) {
+  for (const rawEntry of raw) {
+    if (typeof rawEntry !== 'string') continue
+    const entry = LEGACY_TAB_ALIASES[rawEntry] ?? rawEntry
+    if (VALID_DASHBOARD_TABS.has(entry) && !seen.has(entry)) {
       seen.add(entry)
       result.push(entry)
       if (result.length >= MAX_DASHBOARD_TABS) break

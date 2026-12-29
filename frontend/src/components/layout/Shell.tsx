@@ -1,5 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
-import { Outlet, useLocation } from 'react-router-dom'
+import { useLocation, Outlet } from 'react-router-dom'
 import { Topbar } from './Topbar'
 import { DashboardReiter } from './DashboardReiter'
 import { VersionFooter } from '@/components/VersionFooter'
@@ -29,15 +28,6 @@ import { useMedienabfrage } from '@/hooks/useMedienabfrage'
 import { istDashboardRoute } from '@/desktop/dashboard/dashboardWege'
 import { PANEL_HOME } from '@/lib/panelWege'
 
-const SmartcardWalletModal =
-  import.meta.env.MODE !== 'test' && typeof __MSM_APP__ === 'string' && __MSM_APP__ === 'web'
-    ? null
-    : lazy(() =>
-        import('@/desktop/vault/SmartcardWalletModal').then((m) => ({
-          default: m.SmartcardWalletModal,
-        })),
-      )
-
 /** Was die Hülle ihren Seiten über den Outlet-Kontext mitteilt. */
 export interface ShellOutletKontext {
   /** Die Hülle trägt das Bild; die Seite rendert keines (Dashboard-Routen). */
@@ -52,16 +42,8 @@ export function Shell() {
   const wartungBetreiber = useWartungBetreiberZugriff(wartungAktiv)
   const canUseMessenger = useHasPermission('messenger.use')
   const canAccessSocial = socialEnabled && canUseMessenger
-  const [walletOpen, setWalletOpen] = useState(false)
 
   const { status: presenceStatus, effectiveStatus: presenceEffektiv, changeStatus: handlePresenceChange } = usePresenceAndActivity(canAccessSocial, true)
-
-  useEffect(() => {
-    if (!SmartcardWalletModal) return
-    const handleOpenWallet = () => setWalletOpen(true)
-    window.addEventListener('msm:open-wallet', handleOpenWallet)
-    return () => window.removeEventListener('msm:open-wallet', handleOpenWallet)
-  }, [])
 
   const location = useLocation()
   const isAiPage = location.pathname === '/ai' || location.pathname.startsWith('/ai')
@@ -145,7 +127,6 @@ export function Shell() {
       )}
       {!chatVollbild && (
         <Topbar
-          onOpenWallet={() => setWalletOpen(true)}
           presenceStatus={presenceStatus}
           effectiveStatus={presenceEffektiv}
           onPresenceChange={handlePresenceChange}
@@ -192,13 +173,6 @@ export function Shell() {
 
       {/* Anruf-Overlay für Direkt- und Gruppenanrufe (global im Shell verfügbar) */}
       {canAccessSocial && <AnrufEbene />}
-
-      {/* Vollbild Smartcard-Wallet-Modus für Mobilgeräte */}
-      {walletOpen && SmartcardWalletModal && (
-        <Suspense fallback={null}>
-          <SmartcardWalletModal isOpen={true} onClose={() => setWalletOpen(false)} />
-        </Suspense>
-      )}
     </div>
   )
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { RotateCcw, Upload, X } from 'lucide-react'
+import { Award, Cpu, HardDrive, RotateCcw, Sparkles, Upload, X } from 'lucide-react'
 import {
   Badge,
   Button,
@@ -14,6 +14,8 @@ import {
   Input,
   NumberStepper,
   Switch,
+  TabBar,
+  type TabDef,
 } from '@maunting/ui'
 import {
   assignPassPlanAdmin,
@@ -115,6 +117,15 @@ export interface PlanFormDialogProps {
   onSaved: () => void
 }
 
+type PlanFormTab = 'basis' | 'ai' | 'resources' | 'extras'
+
+const PLAN_FORM_TABS: TabDef<PlanFormTab>[] = [
+  { id: 'basis', labelKey: 'passes.admin.dialogTabs.basis', icon: Award },
+  { id: 'ai', labelKey: 'passes.admin.dialogTabs.ai', icon: Cpu },
+  { id: 'resources', labelKey: 'passes.admin.dialogTabs.resources', icon: HardDrive },
+  { id: 'extras', labelKey: 'passes.admin.dialogTabs.extras', icon: Sparkles },
+]
+
 export function PlanFormDialog({
   open,
   onOpenChange,
@@ -122,6 +133,7 @@ export function PlanFormDialog({
   onSaved,
 }: PlanFormDialogProps) {
   const { t } = useTranslation()
+  const [activeTab, setActiveTab] = useState<PlanFormTab>('basis')
   const currency = initial?.currency ?? 'EUR'
   const vaultEnabled = usePublicSettingsStore((s) => s.vault_enabled !== false)
   const [name, setName] = useState('')
@@ -694,23 +706,136 @@ export function PlanFormDialog({
     }
   }
 
+  useEffect(() => {
+    if (open) setActiveTab('basis')
+  }, [open, initial?.id])
+
   const effectivePreviewIconUrl = pendingIconPreviewUrl ?? iconUrl
   const effectivePreviewSlug = initial?.slug ?? name.trim().toLowerCase()
   const hasCustomOrPendingIcon = Boolean(pendingIconFile || iconUrl)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl" aria-labelledby="plan-dialog-title">
+      <DialogContent className="max-w-3xl" aria-labelledby="plan-dialog-title">
         <DialogHeader>
           <DialogTitle id="plan-dialog-title">
             {initial ? t('passes.admin.editPlanTitle', { name: initial.name }) : t('passes.admin.createPlanTitle')}
           </DialogTitle>
         </DialogHeader>
 
+        <div className="border-b border-outline-variant/25 px-6 pb-1">
+          <TabBar
+            tabs={PLAN_FORM_TABS}
+            active={activeTab}
+            onChange={setActiveTab}
+            variante="underline"
+            einzeilig
+            ariaLabel={t('passes.admin.dialogTabsAriaLabel')}
+          />
+        </div>
+
         <form onSubmit={(e) => void handleSubmit(e)}>
-          <div className="max-h-[72vh] space-y-5 overflow-y-auto p-6 text-sm">
-            {/* Stufen-Icon */}
-            <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+          <div className="max-h-[62vh] space-y-5 overflow-y-auto p-6 text-sm">
+            {/* Tab 1: Basis & Preise */}
+            {activeTab === 'basis' && (
+              <>
+                <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                    {t('passes.admin.sectionBasic')}
+                  </h3>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <PlanField id="plan-name" label={t('passes.admin.fieldName')}>
+                      <Input
+                        id="plan-name"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        maxLength={120}
+                        required
+                      />
+                    </PlanField>
+                    <PlanField id="plan-badge" label={t('passes.admin.fieldBadge')}>
+                      <Input
+                        id="plan-badge"
+                        value={badgeLabel}
+                        onChange={(e) => setBadgeLabel(e.target.value)}
+                        maxLength={64}
+                      />
+                    </PlanField>
+                    <PlanField
+                      id="plan-tagline"
+                      label={t('passes.admin.fieldTagline')}
+                      className="sm:col-span-2"
+                    >
+                      <Input
+                        id="plan-tagline"
+                        value={tagline}
+                        onChange={(e) => setTagline(e.target.value)}
+                        maxLength={200}
+                      />
+                    </PlanField>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <PlanField id="plan-monthly" label={t('passes.admin.fieldMonthlyPrice', { currency })}>
+                      <Input
+                        id="plan-monthly"
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        disabled={Boolean(initial?.is_default_free)}
+                        value={monthlyEuro}
+                        onChange={(e) => setMonthlyEuro(e.target.value)}
+                      />
+                    </PlanField>
+                    <PlanField id="plan-yearly" label={t('passes.admin.fieldYearlyPrice', { currency })}>
+                      <Input
+                        id="plan-yearly"
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        disabled={Boolean(initial?.is_default_free)}
+                        value={yearlyEuro}
+                        placeholder={t('passes.admin.optionalPlaceholder')}
+                        onChange={(e) => setYearlyEuro(e.target.value)}
+                      />
+                    </PlanField>
+                    <PlanField id="plan-sort" label={t('passes.admin.fieldSortOrder')}>
+                      <NumberStepper
+                        id="plan-sort"
+                        min={0}
+                        max={1000}
+                        value={sortOrder}
+                        onValueChange={(v) => setSortOrder(Math.max(0, Number(v) || 0))}
+                      />
+                    </PlanField>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-6 pt-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-on-surface-variant">{t('passes.admin.fieldColor')}</span>
+                      <ColorPicker value={accentColor} onChange={setAccentColor} />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                      <Switch
+                        checked={isFeatured}
+                        onCheckedChange={setIsFeatured}
+                        aria-label={t('passes.admin.fieldFeatured')}
+                      />
+                      <span>{t('passes.admin.fieldFeatured')}</span>
+                    </label>
+                    {!initial?.is_default_free && (
+                      <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
+                        <Switch
+                          checked={active}
+                          onCheckedChange={setActive}
+                          aria-label={t('passes.admin.fieldActive')}
+                        />
+                        <span>{t('passes.admin.fieldActive')}</span>
+                      </label>
+                    )}
+                  </div>
+                </section>
+
+                {/* Stufen-Icon */}
+                <section className="space-y-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                   {t('passes.admin.icon.title')}
@@ -776,8 +901,11 @@ export function PlanFormDialog({
                 </div>
               </div>
             </section>
+              </>
+            )}
 
             {/* KI-Einstellungen */}
+            {activeTab === 'ai' && (
             <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionAi')}
@@ -993,8 +1121,11 @@ export function PlanFormDialog({
                 </div>
               )}
             </section>
+            )}
 
             {/* Tresor & Mounting Docs Speicher */}
+            {activeTab === 'resources' && (
+              <>
             <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
                 {t('passes.admin.sectionStorage')}
@@ -1156,101 +1287,9 @@ export function PlanFormDialog({
               </div>
             </section>
 
-            {/* Sonstiges */}
+            {/* Lifetime-Slots & Teams */}
             <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                {t('passes.admin.sectionBasic')}
-              </h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <PlanField id="plan-name" label={t('passes.admin.fieldName')}>
-                  <Input
-                    id="plan-name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    maxLength={120}
-                    required
-                  />
-                </PlanField>
-                <PlanField id="plan-badge" label={t('passes.admin.fieldBadge')}>
-                  <Input
-                    id="plan-badge"
-                    value={badgeLabel}
-                    onChange={(e) => setBadgeLabel(e.target.value)}
-                    maxLength={64}
-                  />
-                </PlanField>
-                <PlanField
-                  id="plan-tagline"
-                  label={t('passes.admin.fieldTagline')}
-                  className="sm:col-span-2"
-                >
-                  <Input
-                    id="plan-tagline"
-                    value={tagline}
-                    onChange={(e) => setTagline(e.target.value)}
-                    maxLength={200}
-                  />
-                </PlanField>
-              </div>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <PlanField id="plan-monthly" label={t('passes.admin.fieldMonthlyPrice', { currency })}>
-                  <Input
-                    id="plan-monthly"
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    disabled={Boolean(initial?.is_default_free)}
-                    value={monthlyEuro}
-                    onChange={(e) => setMonthlyEuro(e.target.value)}
-                  />
-                </PlanField>
-                <PlanField id="plan-yearly" label={t('passes.admin.fieldYearlyPrice', { currency })}>
-                  <Input
-                    id="plan-yearly"
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    disabled={Boolean(initial?.is_default_free)}
-                    value={yearlyEuro}
-                    placeholder={t('passes.admin.optionalPlaceholder')}
-                    onChange={(e) => setYearlyEuro(e.target.value)}
-                  />
-                </PlanField>
-                <PlanField id="plan-sort" label={t('passes.admin.fieldSortOrder')}>
-                  <NumberStepper
-                    id="plan-sort"
-                    min={0}
-                    max={1000}
-                    value={sortOrder}
-                    onValueChange={(v) => setSortOrder(Math.max(0, Number(v) || 0))}
-                  />
-                </PlanField>
-              </div>
-              <div className="flex flex-wrap items-center gap-6 pt-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-on-surface-variant">{t('passes.admin.fieldColor')}</span>
-                  <ColorPicker value={accentColor} onChange={setAccentColor} />
-                </div>
-                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                  <Switch
-                    checked={isFeatured}
-                    onCheckedChange={setIsFeatured}
-                    aria-label={t('passes.admin.fieldFeatured')}
-                  />
-                  <span>{t('passes.admin.fieldFeatured')}</span>
-                </label>
-                {!initial?.is_default_free && (
-                  <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
-                    <Switch
-                      checked={active}
-                      onCheckedChange={setActive}
-                      aria-label={t('passes.admin.fieldActive')}
-                    />
-                    <span>{t('passes.admin.fieldActive')}</span>
-                  </label>
-                )}
-              </div>
-              <div className="grid grid-cols-1 gap-4 border-t border-outline-variant/20 pt-4 sm:grid-cols-3">
                 <PlanField id="plan-lifetime" label={t('passes.admin.fieldLifetimeSlots')}>
                   <Input
                     id="plan-lifetime"
@@ -1261,8 +1300,6 @@ export function PlanFormDialog({
                     onChange={(e) => setMaxLifetimeServers(e.target.value)}
                   />
                 </PlanField>
-              </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <PlanField id="plan-max-teams" label={t('passes.admin.fieldMaxTeams')}>
                   <Input
                     id="plan-max-teams"
@@ -1284,7 +1321,14 @@ export function PlanFormDialog({
                   />
                 </PlanField>
               </div>
-              <div className="space-y-4 border-t border-outline-variant/20 pt-4">
+            </section>
+              </>
+            )}
+
+            {/* Tab 4: Extras & Optik (Cosmetics) */}
+            {activeTab === 'extras' && (
+            <section className="space-y-4 rounded-xl border border-outline-variant/25 bg-surface-container-low/60 p-4">
+              <div className="space-y-4">
                 <h4 className="text-sm font-semibold text-on-surface">
                   {t('passes.admin.sectionCosmetics')}
                 </h4>
@@ -1396,6 +1440,7 @@ export function PlanFormDialog({
               </div>
               </div>
             </section>
+            )}
           </div>
 
           <DialogFooter>

@@ -1,11 +1,9 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Award, Bot, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { Bot, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { ActionMenu, Button, Kurzinfo, TabBar, type ActionMenuItem, type TabDef } from '@maunting/ui'
 import { useHasPermission, useIsOwner } from '@/hooks/useHasPermission'
-import { getPassBrandName } from '@/stores/passSummaryStore'
-import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { usePanelNavigation } from './usePanelNavigation'
 import {
   DASHBOARD_SEITEN,
@@ -41,10 +39,6 @@ export function DashboardReiter({ dashboardPath = '/' }: { dashboardPath?: strin
   const { items } = usePanelNavigation(dashboardPath)
   const isOwner = useIsOwner()
   const canReadHoster = useHasPermission('panel.hoster.read') || isOwner
-  const canUsePasses = useHasPermission('passes.use')
-  const shopEnabled = usePublicSettingsStore((s) => s.shop_enabled)
-  const passesEnabled = usePublicSettingsStore((s) => s.passes_enabled)
-  const customName = usePublicSettingsStore((s) => s.branding?.custom_name)
   const [dialogOpen, setDialogOpen] = useState(false)
 
   const pinnedTabs = useDashboardPreferencesStore((s) => s.pinnedTabs)
@@ -96,17 +90,8 @@ export function DashboardReiter({ dashboardPath = '/' }: { dashboardPath?: strin
       }
     }
 
-    if (!shopEnabled && passesEnabled && (isOwner || canUsePasses)) {
-      list.push({
-        to: '/pass',
-        label: getPassBrandName(customName),
-        icon: Award,
-        kind: 'panel',
-      })
-    }
-
     return list
-  }, [erlaubt, items, canReadHoster, shopEnabled, passesEnabled, isOwner, canUsePasses, customName, t])
+  }, [erlaubt, items, canReadHoster, t])
 
   const activePinnedIds = pinnedTabs ?? DEFAULT_DASHBOARD_TABS
   const pinnedSet = useMemo(() => new Set(activePinnedIds), [activePinnedIds])

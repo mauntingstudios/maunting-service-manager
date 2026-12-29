@@ -30,7 +30,6 @@ const Blueprints = lazy(() => import('@/pages/Blueprints').then((modul) => ({ de
 const AdminNodes = lazy(() => import('@/pages/AdminNodes').then((modul) => ({ default: modul.AdminNodes })))
 const AdminAudit = lazy(() => import('@/pages/AdminAudit').then((modul) => ({ default: modul.AdminAudit })))
 const Settings = lazy(() => import('@/pages/Settings').then((modul) => ({ default: modul.Settings })))
-const AiSettings = lazy(() => import('@/pages/settings/AiTab').then((modul) => ({ default: modul.AiTab })))
 const PanelBackups = lazy(() => import('@/pages/PanelBackups').then((modul) => ({ default: modul.PanelBackups })))
 const PanelDatabase = lazy(() => import('@/pages/PanelDatabase').then((modul) => ({ default: modul.PanelDatabase })))
 const Monitoring = lazy(() => import('@/pages/Monitoring').then((modul) => ({ default: modul.Monitoring })))
@@ -151,11 +150,7 @@ export function DashboardBereich() {
               />
               <Route
                 path="/admin/ai-providers"
-                element={
-                  <RequirePermission routeKey="settings">
-                    <AiSettings />
-                  </RequirePermission>
-                }
+                element={<Navigate to="/settings?tab=ai" replace />}
               />
               <Route
                 path="/settings"

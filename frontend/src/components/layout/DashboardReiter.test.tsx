@@ -63,7 +63,7 @@ describe('DashboardReiter', () => {
     expect(screen.getByRole('tab', { name: i18n.t('nav.dashboard') })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: i18n.t('nav.servers') })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: i18n.t('nav.nodes') })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: i18n.t('nav.aiProviders') })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: i18n.t('settings.tabs.aiAndSearch') })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.dashboard.mehr') }))
     for (const key of ['nav.users', 'nav.roles', 'nav.audit', 'mss.dashboard.panelEinstellungen', 'nav.blueprints', 'nav.panelBackups', 'nav.panelDatabase']) {
