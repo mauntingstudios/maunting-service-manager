@@ -11,8 +11,8 @@ android {
         applicationId = "com.mauntingstudios.msm.kamera"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9001002
-        versionName = "9.1.2"
+        versionCode = 9001003
+        versionName = "9.1.3"
     }
 
     buildTypes {
