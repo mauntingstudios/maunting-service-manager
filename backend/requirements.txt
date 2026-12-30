@@ -1,4 +1,4 @@
-fastapi==0.168.4
+fastapi==0.169.0
 # opentelemetry-api 1.46.0 bricht fastapi 0.163.1 NativeTelemetry (_logs.get_logger Signatur)
 opentelemetry-api>=1.44.0,<1.46.0
 uvicorn[standard]==0.58.0
@@ -24,7 +24,7 @@ PyJWT[crypto]==2.15.1
 # Wird entfernt sobald alle User-Hashes im msm-pw-v1: Format vorliegen.
 passlib[argon2]==1.9.6
 python-multipart==0.0.37
-aiosmtplib==5.1.4
+aiosmtplib==5.1.5
 email-validator==2.4.0
 httpx==0.29.0
 # LiveKit kommt bewusst ohne eigenes Paket aus: ein Zugangstoken ist ein
@@ -34,7 +34,7 @@ httpx==0.29.0
 # Bewertung: docs/agent-rules/dependencies.md
 apscheduler==3.11.4
 psutil==7.2.2
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 slowapi==0.1.10
 limits[redis]==5.8.0
 # Multi-Worker-Backplane (Pub/Sub, verteilte Locks, geteilter Cache/Stream-Buffer).
@@ -130,7 +130,7 @@ websockets==17.4
 # Der Import ist in services/ai_voice/pipecat_pipeline.py gekapselt und weich,
 # damit ein defektes optionales Voice-Paket weder Anmeldung noch Serverbetrieb
 # blockiert. Sicherheitsentscheidung und Exit-Plan: docs/agent-rules/dependencies.md.
-pipecat-ai==1.18.0
+pipecat-ai==1.19.0
 # Transitiv durch onnxruntime und pipecat-ai, hier gepinnt, weil
 # ai_embedding_service direkt damit rechnet (Mittelung, Normalisierung,
 # Skalarprodukt).
