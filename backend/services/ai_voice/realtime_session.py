@@ -939,6 +939,8 @@ class RealtimeSitzung:
         if call_id in self._gestartet:
             return
         self._gestartet.add(call_id)
+        if name == "update_plan":
+            return
         frame = voice_tool_frame("tool_start", {"name": name})
         if frame:
             await self._panel_senden(frame)
@@ -1050,9 +1052,12 @@ class RealtimeSitzung:
                             wert = {"error": fehler}
                             anzeige = {"tool_name": name, "failed": True, "code": "REALTIME_TOOL_FAILED", "reason": "execution_error"}
                             vorschlaege = []
-        frame = voice_tool_frame("tool", anzeige)
-        if frame:
-            await self._panel_senden(frame)
+        if isinstance(anzeige, dict) and anzeige.get("tool_name") == "update_plan" and isinstance(anzeige.get("plan_steps"), list):
+            await self._panel_senden({"art": "plan", "steps": anzeige["plan_steps"]})
+        else:
+            frame = voice_tool_frame("tool", anzeige)
+            if frame:
+                await self._panel_senden(frame)
         if fehler:
             await self._debug_senden("REALTIME_TOOL_ERROR" if anzeige.get("failed") else "REALTIME_TOOL_OK", hint=name)
         for vorschlag in vorschlaege:

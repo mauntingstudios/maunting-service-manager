@@ -124,6 +124,7 @@ export function OverlayFenster({ inApp = false }: OverlayFensterProps) {
     fehler,
     geoData,
     regionalContextActive,
+    planSchritte,
     pegel,
     starten,
     beenden,
@@ -428,6 +429,19 @@ export function OverlayFenster({ inApp = false }: OverlayFensterProps) {
       </button>
 
       <div className={`pointer-events-none absolute inset-x-5 bottom-3 flex flex-col items-center text-center ${SCHATTEN_SCHRIFT}`}>
+        {planSchritte.length > 0 && (() => {
+          const done = planSchritte.filter((s) => s.status === 'done').length
+          const aktiv = planSchritte.find((s) => s.status === 'in_progress')
+          const text = aktiv ? aktiv.title : t('ai.plan.completedTitle', 'Erledigt')
+          return (
+            <div className="mb-1.5 inline-flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-black/55 px-3 py-1 text-xs text-white backdrop-blur-md">
+              <span className="truncate font-medium">{text}</span>
+              <span className="shrink-0 tabular-nums text-white/65">
+                {done} / {planSchritte.length}
+              </span>
+            </div>
+          )
+        })()}
         <div className="flex max-w-full items-center gap-2">
           <span
             className="h-1.5 w-1.5 shrink-0 rounded-full motion-safe:transition-colors motion-safe:duration-500"

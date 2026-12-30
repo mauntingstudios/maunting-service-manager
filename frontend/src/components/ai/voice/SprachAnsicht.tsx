@@ -8,7 +8,7 @@ import { RegionalAnalysisLayout } from '../geo/RegionalAnalysisLayout'
 import { OffeneKarten } from './OffeneKarten'
 import { Schwarm, schwarmZustand } from './Schwarm'
 import { useSprachsitzung, type Beleg, type Sprachzustand } from './useSprachsitzung'
-import { Button } from '@maunting/ui'
+import { AgentPlanBar, Button } from '@maunting/ui'
 
 /**
  * Der Sprachmodus als eigener Modus — der Chat tritt zurück.
@@ -48,6 +48,8 @@ export function SprachAnsicht({
     geoData,
     regionalFocus,
     regionalContextActive = true,
+    planSchritte,
+    leerePlan,
     setGeoData,
     pegel,
     starten,
@@ -203,6 +205,24 @@ export function SprachAnsicht({
           {/* Aktive Prozesse Card */}
           <ActiveProcessesCard processes={dynamicProcesses} className="hidden min-h-0 lg:block" />
 
+          {planSchritte.length > 0 && (
+            <AgentPlanBar
+              steps={planSchritte}
+              active={zustand === 'denkt' || zustand === 'spricht' || werkzeugLaeuft}
+              variant="glass"
+              onDismiss={leerePlan}
+              className="shrink-0"
+              labels={{
+                regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
+                completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
+                idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
+                toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
+                toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
+                dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
+              }}
+            />
+          )}
+
           {/* Steuerungsleiste unten */}
           <div className="mt-auto flex shrink-0 items-center justify-center gap-3 border-t border-outline-variant/20 pt-2">
             <RunderKnopf
@@ -262,6 +282,23 @@ export function SprachAnsicht({
 
       <OffeneKarten impuls={kartenImpuls} onAnzahl={setWartendeKarten} />
       {beleg && <Belegkasten beleg={beleg} />}
+      {planSchritte.length > 0 && (
+        <AgentPlanBar
+          steps={planSchritte}
+          active={zustand === 'denkt' || zustand === 'spricht' || werkzeugLaeuft}
+          variant="glass"
+          onDismiss={leerePlan}
+          className="mt-4 w-full max-w-lg"
+          labels={{
+            regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
+            completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
+            idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
+            toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
+            toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
+            dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
+          }}
+        />
+      )}
 
       <div className="mt-8 flex items-center gap-4">
         <RunderKnopf

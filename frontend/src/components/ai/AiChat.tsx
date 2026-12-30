@@ -298,6 +298,8 @@ export function AiChat({
     setEntries,
     streaming,
     laufendeWerkzeuge,
+    planSchritte,
+    leerePlan,
     runId,
     setRunId,
     merkeVorschlag,
@@ -1194,6 +1196,10 @@ export function AiChat({
                   slashIndex={slashIndex}
                   setSlashIndex={setSlashIndex}
                   kontingentSperre={kontingentSperre}
+                  planSchritte={planSchritte}
+                  planAktiv={busy}
+                  onDismissPlan={leerePlan}
+                  singraShell={singraShell}
                 />
 
                 <div

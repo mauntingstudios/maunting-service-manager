@@ -98,6 +98,7 @@ class Abzug:
     status: str = "running"
     message_id: str | None = None
     abschnitte: list[dict] = field(default_factory=list)
+    plan: list[dict] = field(default_factory=list)
     frage: dict | None = None
     vorschlaege: list[dict] = field(default_factory=list)
     stop_reason: str | None = None
@@ -184,6 +185,10 @@ class Abzug:
             return
         self.abschnitte.append(denk_abschnitt(stueck))
 
+    def plan_setzen(self, schritte: list[dict]) -> None:
+        """Ersetzt die aktuelle Aufgabenliste atomar."""
+        self.plan = [dict(s) for s in schritte if isinstance(s, dict)]
+
     def kopie(self) -> "Abzug":
         """Ein Standbild — **nicht** der weiterlaufende Abzug selbst.
 
@@ -202,6 +207,7 @@ class Abzug:
             status=self.status,
             message_id=self.message_id,
             abschnitte=[dict(abschnitt) for abschnitt in self.abschnitte],
+            plan=[dict(schritt) for schritt in self.plan],
             frage=self.frage,
             vorschlaege=list(self.vorschlaege),
             stop_reason=self.stop_reason,
@@ -217,6 +223,7 @@ class Abzug:
             "status": self.status,
             "message_id": self.message_id,
             "sections": [dict(abschnitt) for abschnitt in self.abschnitte],
+            "plan": [dict(schritt) for schritt in self.plan],
             # Abgeleitet und mitgeschickt, nicht doppelt gefuehrt. Der Browser
             # braucht den reinen Text an Stellen, an denen die Gliederung nichts
             # beitraegt — die Pruefung "kam ueberhaupt eine Antwort?" etwa.
@@ -381,6 +388,8 @@ def veroeffentlichen(
         abzug.denken_anhaengen(str(daten.get("content") or ""))
     elif ereignis == "tool":
         abzug.abschnitte.append(werkzeug_abschnitt(daten))
+    elif ereignis == "plan":
+        abzug.plan_setzen(daten.get("steps") if isinstance(daten.get("steps"), list) else [])
     elif ereignis == "question":
         abzug.frage = daten
     elif ereignis in {"proposal", "action"}:
@@ -445,6 +454,7 @@ def _abzug_aus_snapshot(run_id: str, snap: dict) -> Abzug:
         status=str(snap.get("status") or "running"),
         message_id=snap.get("message_id"),
         abschnitte=[dict(s) for s in (snap.get("sections") or []) if isinstance(s, dict)],
+        plan=[dict(s) for s in (snap.get("plan") or []) if isinstance(s, dict)],
         frage=snap.get("question"),
         vorschlaege=list(snap.get("proposals") or []),
         stop_reason=snap.get("stop_reason"),

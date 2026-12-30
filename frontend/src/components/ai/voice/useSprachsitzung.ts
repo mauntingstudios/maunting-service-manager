@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import type { AgentPlanStep } from '@maunting/ui'
 import { aiApi, type AiRegionalAnalysis } from '@/api/ai'
 import { wsProtokolle } from '@/api/client'
 import { wsUrl } from '@/config/api'
@@ -141,6 +142,9 @@ interface Ergebnis {
   regionalFocus: RegionalFocus | null
   /** Ob der aktuelle Gesprächskontext noch eine Regionalansicht benötigt. */
   regionalContextActive: boolean
+  /** Die aktuelle Aufgabenliste (To-Do-Plan) des laufenden Sprach-Auftrags. */
+  planSchritte: AgentPlanStep[]
+  leerePlan: () => void
   setGeoData: React.Dispatch<React.SetStateAction<AiRegionalAnalysis | null>>
   /**
    * Der aktuelle Lautstärkepegel zwischen 0 und 1 — wer gerade redet, egal wer.
@@ -307,6 +311,7 @@ export function useSprachsitzung(
   const [zustand, setZustand] = useState<Sprachzustand>('aus')
   const [zeilen, setZeilen] = useState<Sprachzeile[]>([])
   const [werkzeug, setWerkzeug] = useState<string | null>(null)
+  const [planSchritte, setPlanSchritte] = useState<AgentPlanStep[]>([])
   const [fehlerWerkzeug, setFehlerWerkzeug] = useState<string | null>(null)
   const [fehlerCode, setFehlerCode] = useState<string | null>(null)
   const [debugCode, setDebugCode] = useState<string | null>(null)
@@ -378,6 +383,7 @@ export function useSprachsitzung(
     setZustand('aus')
     setWerkzeug(null)
     setWerkzeugLaeuft(false)
+    setPlanSchritte([])
     setRechnerAuftraege([])
     setIntentErkannt(null)
     setRegionalFocus(null)
@@ -626,6 +632,9 @@ export function useSprachsitzung(
           setAbgelaufen(false)
           setZustand('bereit')
           break
+        case 'plan':
+          setPlanSchritte(Array.isArray(nachricht.steps) ? (nachricht.steps as AgentPlanStep[]) : [])
+          break
         case 'debug': {
           const code = typeof nachricht.code === 'string' ? nachricht.code : null
           const hint = typeof nachricht.hint === 'string' ? nachricht.hint : null
@@ -690,6 +699,11 @@ export function useSprachsitzung(
         }
         case 'gehoert':
           zeileAnhaengen('ich', String(nachricht.text ?? ''))
+          setPlanSchritte((aktuell) => (
+            aktuell.length > 0 && aktuell.every((s) => s.status !== 'pending' && s.status !== 'in_progress')
+              ? []
+              : aktuell
+          ))
           break
         case 'antworttext':
           {
@@ -980,6 +994,8 @@ export function useSprachsitzung(
     [zustand],
   )
 
+  const leerePlan = useCallback(() => setPlanSchritte([]), [])
+
   return {
     zustand,
     abgelaufen,
@@ -1000,6 +1016,8 @@ export function useSprachsitzung(
     geoData,
     regionalFocus,
     regionalContextActive,
+    planSchritte,
+    leerePlan,
     setGeoData,
     pegel,
     starten,

@@ -480,9 +480,12 @@ class GeminiLiveSitzung:
                 wert = {"error": fehler}
                 anzeige = {"tool_name": name, "failed": True, "code": "REALTIME_TOOL_FAILED"}
 
-        frame = voice_tool_frame("tool", anzeige)
-        if frame:
-            await self._panel_senden(frame)
+        if isinstance(anzeige, dict) and anzeige.get("tool_name") == "update_plan" and isinstance(anzeige.get("plan_steps"), list):
+            await self._panel_senden({"art": "plan", "steps": anzeige["plan_steps"]})
+        else:
+            frame = voice_tool_frame("tool", anzeige)
+            if frame:
+                await self._panel_senden(frame)
         if fehler:
             await self._debug_senden("REALTIME_TOOL_ERROR" if anzeige.get("failed") else "REALTIME_TOOL_OK", hint=name)
 

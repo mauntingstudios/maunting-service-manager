@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 
 HOTSET = frozenset({
+    "update_plan",
     "find_tools",
     "worker_start",
     "list_my_servers",

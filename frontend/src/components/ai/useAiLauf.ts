@@ -7,6 +7,7 @@ import {
   type AiActionProposal,
   type AiAttachment,
   type AiMessage,
+  type AiPlanStep,
   type AiSection,
   type AiStreamEvent,
   type AiToolPlanAufruf,
@@ -137,6 +138,7 @@ export function useAiLauf({
    * dem Verlauf, und deshalb geleert, sobald irgendetwas anderes passiert.
    */
   const [laufendeWerkzeuge, setLaufendeWerkzeuge] = useState<AiToolPlanAufruf[]>([])
+  const [planSchritte, setPlanSchritte] = useState<AiPlanStep[]>([])
   // Der Lauf, der gerade noch etwas vorhat. Er überlebt diese Komponente —
   // wir merken ihn uns nur, um uns wieder anhängen zu können.
   const [runId, setRunId] = useState<string | null>(null)
@@ -354,9 +356,14 @@ export function useAiLauf({
           offeneOptimistische = false
         }
         data.proposals.forEach(merkeVorschlag)
+        setPlanSchritte(Array.isArray(data.plan) ? data.plan : [])
         if (conversationId) {
           useAiGenerationStore.getState().startGeneration(conversationId, data.run_id)
         }
+        return
+      }
+      if (name === 'plan') {
+        setPlanSchritte(Array.isArray(data.steps) ? data.steps : [])
         return
       }
       if (name === 'run') {
@@ -651,6 +658,7 @@ export function useAiLauf({
     }
     setStreaming(true)
     streamingRef.current = true
+    setPlanSchritte([])
     if (conversationId) {
       useAiGenerationStore.getState().startGeneration(conversationId)
     }
@@ -694,6 +702,7 @@ export function useAiLauf({
     ])
     setStreaming(true)
     streamingRef.current = true
+    setPlanSchritte([])
     if (conversationId) {
       useAiGenerationStore.getState().startGeneration(conversationId)
     }
@@ -742,8 +751,10 @@ export function useAiLauf({
     }
   }, [api, conversationId])
 
+  const leerePlan = useCallback(() => setPlanSchritte([]), [])
+
   return {
-    entries, setEntries, streaming, laufendeWerkzeuge, runId, setRunId,
-    merkeVorschlag, sendContent, haengeAn, stoppeLauf,
+    entries, setEntries, streaming, laufendeWerkzeuge, planSchritte, leerePlan,
+    runId, setRunId, merkeVorschlag, sendContent, haengeAn, stoppeLauf,
   }
 }

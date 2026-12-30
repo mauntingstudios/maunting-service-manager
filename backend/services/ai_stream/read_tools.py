@@ -38,6 +38,7 @@ from services.ai_tool_registry import (
     DESKTOP_TOOLS,
     GEHIRN_TOOLS,
     GUARDIAN_HEILUNG_TOOLS,
+    PLAN_TOOLS,
     READ_TOOLS,
     SERVER_READ_TOOLS,
     SKILL_TOOLS,
@@ -313,13 +314,16 @@ def _werkzeuge_ansagen(run_id: str | None, calls) -> None:
     """
     if run_id is None or not calls:
         return
+    sichtbar = [call for call in calls if call.name not in PLAN_TOOLS]
+    if not sichtbar:
+        return
     ai_run_broker.veroeffentlichen(run_id, "tool_plan", {"aufrufe": [
         {
             "call_id": call.id,
             "tool_name": call.name,
             "server_id": _servernummer(call),
         }
-        for call in calls
+        for call in sichtbar
     ]})
 
 
@@ -575,6 +579,18 @@ def voice_werkzeug_ausfuehren(
             wert = {"error": fehler}
             return wert, fehler, _anzeigeeintrag(call, wert, fehler), []
 
+    if call.name in PLAN_TOOLS:
+        from services.ai_tools.plan_tools import (
+            normalisiere_plan_schritte,
+            plan_zusammenfassung,
+        )
+
+        schritte = normalisiere_plan_schritte(
+            call.arguments.get("steps") if isinstance(call.arguments, dict) else []
+        )
+        wert = plan_zusammenfassung(schritte)
+        return wert, None, {"tool_name": call.name, "plan_steps": schritte}, []
+
     if call.name == "execute_server_action":
         from services.ai_voice.voice_dispatcher import dispatch_voice_action
         arguments = call.arguments if isinstance(call.arguments, dict) else {}
@@ -745,6 +761,7 @@ def _fruehstart_lesewerkzeug_erlaubt(
     if (
         getattr(call, "parse_error", None)
         or not call.name
+        or call.name in PLAN_TOOLS
         or call.name not in angebotene_werkzeuge
         or not is_side_effect_free(call.name)
         or not _gueltige_spekulative_argumente(call)
@@ -1138,6 +1155,21 @@ async def _lesewellen_ausfuehren(
     vorab_aufgaben = vorab_aufgaben or {}
 
     async def _einer(call):
+        if call.name in PLAN_TOOLS:
+            from services.ai_tools.plan_tools import (
+                normalisiere_plan_schritte,
+                plan_modell_antwort,
+            )
+
+            schritte = normalisiere_plan_schritte(
+                call.arguments.get("steps") if isinstance(call.arguments, dict) else []
+            )
+            if run_id is not None:
+                ai_run_broker.veroeffentlichen(run_id, "plan", {"steps": schritte})
+            if zustand is not None:
+                zustand["plan"] = schritte
+            return call, plan_modell_antwort(schritte), {"tool_name": call.name, "plan_steps": schritte}
+
         vorab = vorab_aufgaben.pop(call.id, None)
         if vorab is not None:
             try:
@@ -1220,8 +1252,9 @@ async def _lesewellen_ausfuehren(
             await ethik_runde.abschliessen()
             for call, wert, anzeige in welle_ergebnisse:
                 erledigt += 1
-                display.append(anzeige)
-                behalten.append((call, wert))
+                if call.name not in PLAN_TOOLS:
+                    display.append(anzeige)
+                    behalten.append((call, wert))
                 umschlag = werkzeugergebnis_umschlag(call.name, wert)
                 if hinweis := ethik.get(call.id):
                     umschlag["ethik"] = hinweis
@@ -1376,6 +1409,7 @@ async def _tool_followup_messages(
     ethik_anbieter_id: int | None = None,
     docs_kontext=None,
     safe_search: bool = False,
+    zustand: dict | None = None,
 ) -> tuple[list[dict], list[dict], dict | None]:
     """Fuehrt Lesewerkzeuge aus und baut daraus die Folge-Nachrichten.
 
@@ -1675,6 +1709,7 @@ async def _leserunde_ausfuehren(
         ethik_anbieter_id=getattr(vorbereitung.provider, "id", None),
         docs_kontext=docs_kontext,
         safe_search=safe_search_aus_zustand(zustand),
+        zustand=zustand,
     )
     if docs_kontext is not None:
         from services import ai_docs_selection

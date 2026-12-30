@@ -2016,6 +2016,14 @@
       "search_audit_log": "Audit-Protokoll durchsucht",
       "read_audit_summary": "Audit-Übersicht gelesen"
     },
+    "plan": {
+      "regionLabel": "Aufgabenliste",
+      "completedTitle": "Erledigt",
+      "idleTitle": "Aufgabenliste",
+      "toggleExpand": "Aufgabenliste ausklappen",
+      "toggleCollapse": "Aufgabenliste einklappen",
+      "dismiss": "Aufgabenliste ausblenden"
+    },
     "toolsRunning": {
       "project_create": "Ich erstelle das Projekt",
       "project_workspace": "Ich arbeite im Projekt-Workspace",
