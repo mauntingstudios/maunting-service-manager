@@ -1044,4 +1044,103 @@ def test_team_rotation_2fa_einmal_quittung_fuer_commit(db, client, owner_user, o
         json={"otp_code": "223344"},
         cookies=owner_cookies, headers=o_h,
     ).status_code == 200
+    # Replay derselben Quittung nach erfolgreichem commit ist verweigert.
+    assert client.post(
+        f"/api/teams/{team.id}/vault/rotation/commit",
+        json={"otp_code": "223344"},
+        cookies=owner_cookies, headers=o_h,
+    ).status_code == 403
+
+
+def test_rotation_quittung_atomic_und_wiederholtes_prepare_im_selben_fenster(
+    db, client, owner_user, owner_cookies, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+    from models import LoginChallenge
+    from services import passkey_service, vault_service
+
+    owner_user.two_factor_enabled = True
+    owner_user.two_factor_secret_encrypted = "dummy"
+    db.commit()
+
+    alt, neu = _bucket(), _bucket()
+    h = _headers(owner_cookies)
+    _privat_einrichten(client, owner_cookies, alt)
+
+    monkeypatch.setattr(passkey_service, "frischer_nachweis_fehlt", lambda *_a, **_kw: None)
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu, "salt": "bmV1c2FsdDEyMzQ1Njc4OTA=", "kdf_version": 2, "otp_code": "556677"},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+
+    # Abgelaufene Quittung wird beim Commit abgewiesen.
+    zeile = db.query(LoginChallenge).filter(LoginChallenge.purpose == "vault_rotation_receipt").one()
+    zeile.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.commit()
+    monkeypatch.setattr(
+        passkey_service,
+        "frischer_nachweis_fehlt",
+        lambda *_a, **_kw: "Bitte den aktuellen 2FA-Code eingeben.",
+    )
+    assert client.post(
+        "/api/vault/rotation/commit",
+        json={"otp_code": "556677"},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 403
+
+    # Erneutes prepare mit identischem Code/Bucket liefert keinen IntegrityError (500).
+    monkeypatch.setattr(passkey_service, "frischer_nachweis_fehlt", lambda *_a, **_kw: None)
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu, "salt": "bmV1c2FsdDEyMzQ1Njc4OTA=", "kdf_version": 2, "otp_code": "556677"},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+
+    # Scheitert rotation_commit_privat, bleibt die Quittung durch Transaktions-Rollback unverbraucht.
+    def _kaputt(*_a, **_kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(passkey_service, "frischer_nachweis_fehlt", lambda *_a, **_kw: "2FA noetig")
+    monkeypatch.setattr(vault_service, "rotation_commit_privat", _kaputt)
+    try:
+        client.post(
+            "/api/vault/rotation/commit",
+            json={"otp_code": "556677"},
+            cookies=owner_cookies, headers=h,
+        )
+    except RuntimeError:
+        pass
+    db.rollback()
+    offen = db.query(LoginChallenge).filter(
+        LoginChallenge.purpose == "vault_rotation_receipt",
+        LoginChallenge.consumed_at.is_(None),
+    ).count()
+    assert offen == 1
+
+
+def test_rotation_quittung_hash_ist_hmac_und_respektiert_scope(db, owner_user):
+    from models.login_challenge import hash_challenge_token
+    from services import passkey_service
+
+    owner_user.two_factor_enabled = True
+    db.commit()
+
+    digest = passkey_service._rotations_quittung_hash(
+        owner_user.id, "privat", "abc-123", otp_code="123456", passkey=None
+    )
+    assert digest is not None
+    # Darf nicht dem ungesalzenen SHA-256 entsprechen.
+    assert digest != hash_challenge_token(f"vault_rotation_receipt:{owner_user.id}:privat:abc-123:totp:123456")
+
+    passkey_service.rotations_quittung_ausstellen(
+        db, owner_user, scope="privat", pending_bucket_id="abc-123", otp_code="123456", passkey=None
+    )
+    assert passkey_service.rotations_quittung_einloesen(
+        db, owner_user, scope="team:99", pending_bucket_id="abc-123", otp_code="123456", passkey=None
+    ) is False
+    assert passkey_service.rotations_quittung_einloesen(
+        db, owner_user, scope="privat", pending_bucket_id="abc-123", otp_code="123456", passkey=None
+    ) is True
+
 

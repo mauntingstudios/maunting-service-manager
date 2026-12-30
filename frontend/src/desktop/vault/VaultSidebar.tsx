@@ -227,7 +227,7 @@ export function VaultSidebar({
                 <button
                   type="button"
                   onClick={onNeuerPasswortOrdner}
-                  aria-label={t('mss.vault.dashboard.sammlungAnlegen')}
+                  aria-label={t('mss.vault.dashboard.ordnerAnlegen')}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-on-surface-variant/70 transition-colors hover:bg-surface-container/70 hover:text-on-surface"
                 >
                   <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />

@@ -75,12 +75,13 @@ export function analysierePasswortSicherheit(items: VaultItem[]): PasswortSicher
 export function zaehleSicherheitsRisiken(
   analyse: PasswortSicherheitsAnalyse,
   leckTreffer: Record<string, number>,
+  gueltigeIds?: Set<string>,
 ): number {
   const ids = new Set<string>()
   for (const id of analyse.schwachIds) ids.add(id)
   for (const id of analyse.mehrfachIds) ids.add(id)
   for (const [id, count] of Object.entries(leckTreffer)) {
-    if (count > 0) ids.add(id)
+    if (count > 0 && (!gueltigeIds || gueltigeIds.has(id))) ids.add(id)
   }
   return ids.size
 }

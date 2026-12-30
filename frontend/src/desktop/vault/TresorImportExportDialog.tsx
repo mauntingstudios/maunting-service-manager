@@ -1,15 +1,15 @@
 /**
- * TresorImportExportDialog — Lokaler JSON/CSV-Export und Import (MSM-JSON,
+ * TresorImportExportDialog: Lokaler JSON/CSV-Export und Import (MSM-JSON,
  * Bitwarden-JSON inkl. Ordner & TOTP, sowie CSV) für den geöffneten Tresor.
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CheckCircle2, Download, FileJson, FileSpreadsheet, Upload } from 'lucide-react'
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle } from '@maunting/ui'
 import { inDerApp } from '@/services/passkeyService'
 import { blobTeile, inDerAppSpeichern } from '@/lib/geraetSpeichern'
-import { adresseHerunterladen } from '@/lib/herunterladen'
-import { istBekannteKategorie, type VaultItem, type VaultKategorie } from './vaultEintrag'
+import { blobHerunterladen } from '@/lib/herunterladen'
+import { istBekannteKategorie, istPasswortKategorie, type VaultItem, type VaultKategorie } from './vaultEintrag'
 
 export interface ImportierterEintrag {
   service: string
@@ -31,9 +31,20 @@ export interface TresorImportExportDialogProps {
   onFehlerMeldung?: (text: string) => void
 }
 
-function csvZelle(wert: string | undefined): string {
-  const text = String(wert ?? '').replace(/"/g, '""')
-  return `"${text}"`
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024
+const MAX_IMPORT_EINTRAEGE = 10_000
+const IMPORT_KATEGORIEN = new Set<VaultKategorie>(['login', 'authenticator', 'secure_note'])
+
+function alsText(wert: unknown): string {
+  return typeof wert === 'string' ? wert : ''
+}
+
+function csvZelle(wert: string | undefined, gegenFormel = true): string {
+  let text = String(wert ?? '')
+  if (gegenFormel && /^[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`
+  }
+  return `"${text.replace(/"/g, '""')}"`
 }
 
 /** RFC-4180 CSV-Parser (kompatibel mit Anführungszeichen, Kommas und Umbrüchen in Zellen). */
@@ -60,7 +71,7 @@ export function parseCsvZeilen(text: string): string[][] {
       continue
     }
 
-    if (ch === '"') {
+    if (ch === '"' && zelle.length === 0) {
       inQuotes = true
     } else if (ch === ',') {
       zeile.push(zelle)
@@ -81,6 +92,10 @@ export function parseCsvZeilen(text: string): string[][] {
     }
   }
 
+  if (inQuotes) {
+    throw new Error('Ungeschlossenes Anführungszeichen in CSV-Datei.')
+  }
+
   zeile.push(zelle)
   if (zeile.some((feld) => feld.length > 0)) ergebnis.push(zeile)
   return ergebnis
@@ -91,40 +106,49 @@ export function parseImportDatei(dateiname: string, inhalt: string): Importierte
   const getrimmt = inhalt.replace(/^\uFEFF/, '').trim()
   if (!getrimmt) return []
 
-  const istCsv = dateiname.toLowerCase().endsWith('.csv') || (!getrimmt.startsWith('{') && !getrimmt.startsWith('['))
+  const lowerName = dateiname.toLowerCase()
+  const istJsonEndung = lowerName.endsWith('.json')
+  const istCsv =
+    !istJsonEndung &&
+    (lowerName.endsWith('.csv') || (!getrimmt.startsWith('{') && !getrimmt.startsWith('[')))
 
   if (istCsv) {
     const zeilen = parseCsvZeilen(getrimmt)
     if (zeilen.length < 2) return []
     const kopf = zeilen[0].map((spalte) => spalte.trim().toLowerCase())
-    const finde = (satz: string[], ...namen: string[]): string => {
+    const finde = (satz: string[], namen: string[], trimmen = true): string => {
       for (const name of namen) {
         const idx = kopf.indexOf(name)
-        if (idx >= 0 && idx < satz.length) return satz[idx].trim()
+        if (idx >= 0 && idx < satz.length) {
+          return trimmen ? satz[idx].trim() : satz[idx]
+        }
       }
       return ''
     }
 
     const ergebnis: ImportierterEintrag[] = []
     for (let i = 1; i < zeilen.length; i++) {
+      if (ergebnis.length >= MAX_IMPORT_EINTRAEGE) break
       const satz = zeilen[i]
-      const service = finde(satz, 'service', 'name', 'title')
+      const service = finde(satz, ['service', 'name', 'title'])
       if (!service) continue
-      const typRoh = finde(satz, 'category', 'type').toLowerCase()
+      const typRoh = finde(satz, ['category', 'type']).toLowerCase()
       let category: VaultKategorie = 'login'
       if (typRoh === 'note' || typRoh === 'secure_note' || typRoh === 'secure note') {
         category = 'secure_note'
-      } else if (istBekannteKategorie(typRoh)) {
+      } else if (typRoh === 'card' || typRoh === 'identity' || typRoh === 'ordner' || typRoh === 'album' || typRoh === 'datei' || typRoh === 'zahlung') {
+        continue
+      } else if (istBekannteKategorie(typRoh) && IMPORT_KATEGORIEN.has(typRoh as VaultKategorie)) {
         category = typRoh as VaultKategorie
       }
-      const ordnerName = finde(satz, 'ordner', 'folder')
-      const url = finde(satz, 'url', 'login_uri', 'uri')
-      const notes = finde(satz, 'notes', 'notizen')
-      const totpSecret = finde(satz, 'totpsecret', 'login_totp', 'totp')
+      const ordnerName = finde(satz, ['ordner', 'folder'])
+      const url = finde(satz, ['url', 'login_uri', 'uri'])
+      const notes = finde(satz, ['notes', 'notizen'], false)
+      const totpSecret = finde(satz, ['totpsecret', 'login_totp', 'totp'])
       ergebnis.push({
         service,
-        username: finde(satz, 'username', 'login_username', 'login'),
-        password: finde(satz, 'password', 'login_password'),
+        username: finde(satz, ['username', 'login_username', 'login']),
+        password: finde(satz, ['password', 'login_password'], false),
         url: url || undefined,
         notes: notes || undefined,
         totpSecret: totpSecret || undefined,
@@ -160,36 +184,38 @@ export function parseImportDatei(dateiname: string, inhalt: string): Importierte
 
   const vorbereitet: ImportierterEintrag[] = []
   for (const element of liste) {
+    if (vorbereitet.length >= MAX_IMPORT_EINTRAEGE) break
     if (!element || typeof element !== 'object') continue
     const satz = element as Record<string, unknown>
 
     // Bitwarden-Item erkennen (`login`-Objekt oder numerisches `type`)
     const bwLogin = satz.login && typeof satz.login === 'object' ? (satz.login as Record<string, unknown>) : null
-    const service = String(satz.service ?? satz.name ?? satz.title ?? '').trim()
+    const service = (alsText(satz.service) || alsText(satz.name) || alsText(satz.title)).trim()
     if (!service) continue
 
     const bwTyp = typeof satz.type === 'number' ? satz.type : null
-    const rohKategorie = String(satz.category ?? '')
+    const rohKategorie = alsText(satz.category)
     let category: VaultKategorie = 'login'
     if (bwTyp === 2) {
       category = 'secure_note'
     } else if (bwTyp === 1) {
       category = 'login'
-    } else if (istBekannteKategorie(rohKategorie)) {
+    } else if (bwTyp !== null) {
+      // Bitwarden-Karten/Identitäten (Typ 3/4) enthalten keine unterstützten Login-/Notiz-Strukturen.
+      continue
+    } else if (istBekannteKategorie(rohKategorie) && IMPORT_KATEGORIEN.has(rohKategorie as VaultKategorie)) {
       category = rohKategorie as VaultKategorie
-    } else if (bwTyp !== null && bwTyp !== 1 && bwTyp !== 2) {
-      // Bitwarden-Karten/Identitäten ohne Passwortfelder überspringen wir nicht still,
-      // sondern importieren sie nur, wenn sie bekannte Login-/Notiz-Daten haben.
+    } else if (rohKategorie) {
       continue
     }
 
     const uris = bwLogin && Array.isArray(bwLogin.uris) ? (bwLogin.uris as Array<Record<string, unknown>>) : []
     const ersteUri = uris.find((u) => typeof u?.uri === 'string' && u.uri.trim())?.uri
-    const url = satz.url ? String(satz.url) : typeof ersteUri === 'string' ? ersteUri : undefined
-    const username = String(bwLogin?.username ?? satz.username ?? satz.login ?? '')
-    const password = String(bwLogin?.password ?? satz.password ?? '')
-    const totpSecret = String(bwLogin?.totp ?? satz.totpSecret ?? '').trim() || undefined
-    const notes = satz.notes ? String(satz.notes) : undefined
+    const url = alsText(satz.url) || alsText(ersteUri)
+    const username = bwLogin ? alsText(bwLogin.username) : (alsText(satz.username) || alsText(satz.login))
+    const password = bwLogin ? alsText(bwLogin.password) : alsText(satz.password)
+    const totpSecret = (bwLogin ? alsText(bwLogin.totp) : alsText(satz.totpSecret)).trim() || undefined
+    const notes = alsText(satz.notes) || undefined
     const folderId = typeof satz.folderId === 'string' ? satz.folderId : ''
     const ordnerName =
       (typeof satz.ordner === 'string' && satz.ordner.trim()) ||
@@ -201,7 +227,7 @@ export function parseImportDatei(dateiname: string, inhalt: string): Importierte
       username,
       password,
       url: url || undefined,
-      notes: notes || undefined,
+      notes,
       totpSecret,
       ordnerName,
       category,
@@ -224,14 +250,19 @@ export function TresorImportExportDialog({
   const [exportLaeuft, setExportLaeuft] = useState(false)
   const [vorschau, setVorschau] = useState<ImportierterEintrag[] | null>(null)
 
+  useEffect(() => {
+    if (!offen) setVorschau(null)
+  }, [offen])
+
   const sichtbareEintraege = items.filter(
-    (item) => istBekannteKategorie(item.category) && !item.trashedAt && item.category !== 'ordner' && item.category !== 'album',
+    (item) => istPasswortKategorie(item.category) && !item.trashedAt && !item.archivedAt,
   )
   const ordnerMap = new Map(
-    items.filter((item) => item.category === 'ordner' && !item.trashedAt).map((item) => [item.id, item.service]),
+    items.filter((item) => item.category === 'ordner' && !item.trashedAt && !item.archivedAt).map((item) => [item.id, item.service]),
   )
 
   const schliessen = () => {
+    if (importLaeuft || exportLaeuft) return
     setVorschau(null)
     onSchliessen()
   }
@@ -247,9 +278,7 @@ export function TresorImportExportDialog({
         }
         return
       }
-      const url = URL.createObjectURL(blob)
-      adresseHerunterladen(url, dateiname)
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      blobHerunterladen(blob, dateiname)
       onErfolgMeldung?.(t('mss.vault.dashboard.importExportDialog.exportErfolg'))
     } catch {
       onFehlerMeldung?.(t('mss.vault.dashboard.importExportDialog.exportFehler'))
@@ -283,7 +312,7 @@ export function TresorImportExportDialog({
       [
         csvZelle(item.service),
         csvZelle(item.username),
-        csvZelle(item.password),
+        csvZelle(item.password, false),
         csvZelle(item.url),
         csvZelle(item.notes),
         csvZelle(item.totpSecret),
@@ -299,6 +328,11 @@ export function TresorImportExportDialog({
     const datei = event.target.files?.[0]
     event.target.value = ''
     if (!datei) return
+    if (datei.size > MAX_IMPORT_BYTES) {
+      setVorschau(null)
+      onFehlerMeldung?.(t('mss.vault.dashboard.importExportDialog.importFehler'))
+      return
+    }
     try {
       const text = await datei.text()
       const vorbereitet = parseImportDatei(datei.name, text)
@@ -448,7 +482,13 @@ export function TresorImportExportDialog({
           </div>
 
           <div className="flex justify-end pt-1">
-            <Button type="button" variant="secondary" size="sm" onClick={schliessen}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={importLaeuft || exportLaeuft}
+              onClick={schliessen}
+            >
               {t('common.close')}
             </Button>
           </div>

@@ -31,6 +31,24 @@ describe('vaultSicherheit', () => {
 
     // Eindeutige Risiko-Zählung über Leck + schwach + mehrfach
     expect(zaehleSicherheitsRisiken(analyse, { '3': 5 })).toBe(3)
+    // Veraltete IDs außerhalb von gueltigeIds werden ignoriert.
+    expect(zaehleSicherheitsRisiken(analyse, { '3': 5, 'alt-geloescht': 10 }, new Set(['1', '2', '3']))).toBe(3)
+    expect(zaehleSicherheitsRisiken(analyse, { 'alt-geloescht': 10 }, new Set(['1', '2', '3']))).toBe(2)
+  })
+
+  it('schließt Einträge in archivierten oder gelöschten Ordnern aus', () => {
+    const items = [
+      eintrag({ id: 'ord-trash', service: 'Alt', category: 'ordner', trashedAt: 100 }),
+      eintrag({ id: 'ord-arch', service: 'Archiv', category: 'ordner', archivedAt: 100 }),
+      eintrag({ id: 'kind-trash', service: 'Versteckt1', ordner: 'ord-trash', password: '123' }),
+      eintrag({ id: 'kind-arch', service: 'Versteckt2', ordner: 'ord-arch', password: '123' }),
+      eintrag({ id: 'ok', service: 'Aktiv', password: 'S3cure!VeryLongPassword#2026' }),
+    ]
+
+    const analyse = analysierePasswortSicherheit(items)
+    expect(analyse.schwach).toHaveLength(0)
+    expect(analyse.mehrfach).toHaveLength(0)
+    expect(ordnerFuerBereich(items, 'passwoerter')).toHaveLength(0)
   })
 })
 

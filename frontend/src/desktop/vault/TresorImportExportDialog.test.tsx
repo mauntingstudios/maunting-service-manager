@@ -69,4 +69,36 @@ describe('TresorImportExportDialog Parser', () => {
       category: 'login',
     })
   })
+
+  it('erhält führende und abschließende Leerzeichen in Passwörtern und Notizen beim CSV-Import', () => {
+    const csv = 'service,username,password,notes\nDienst,alice," pw mit rand "," note "'
+    const result = parseImportDatei('export.csv', csv)
+    expect(result).toHaveLength(1)
+    expect(result[0].password).toBe(' pw mit rand ')
+    expect(result[0].notes).toBe(' note ')
+  })
+
+  it('wandelt Bitwarden-login ohne username niemals in [object Object] um und ignoriert Karten', () => {
+    const json = JSON.stringify({
+      items: [
+        { type: 1, name: 'OhneUser', login: { password: 'secret' } },
+        { type: 3, name: 'Kreditkarte', card: { number: '4111' } },
+      ],
+    })
+    const result = parseImportDatei('bw.json', json)
+    expect(result).toHaveLength(1)
+    expect(result[0].username).toBe('')
+    expect(result[0].password).toBe('secret')
+  })
+
+  it('weist ungeschlossene Anführungszeichen in CSV und kaputtes JSON ab', () => {
+    expect(() => parseCsvZeilen('service,password\n"offen,pw')).toThrow()
+    expect(() => parseImportDatei('defekt.json', 'kein gueltiges json')).toThrow()
+  })
+
+  it('schließt ununterstützte CSV-Typen wie card, identity und ordner aus', () => {
+    const csv = 'type,name,login_password\ncard,Visa,123\nidentity,Ich,\nordner,Privat,\nlogin,Ok,pw'
+    const result = parseImportDatei('bw.csv', csv)
+    expect(result.map((e) => e.service)).toEqual(['Ok'])
+  })
 })

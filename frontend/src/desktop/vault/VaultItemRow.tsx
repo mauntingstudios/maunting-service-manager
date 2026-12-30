@@ -211,7 +211,7 @@ export function VaultItemRow({
                     type="button"
                     onClick={onClearHighlight}
                     aria-label={t('mss.vault.sicherheit.markierungSchliessen')}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/15 px-1.5 py-0.5 text-label-sm font-medium text-primary hover:bg-primary/25"
+                    className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/15 px-2 py-0.5 text-label-sm font-medium text-primary hover:bg-primary/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 sm:min-h-0 sm:px-1.5"
                   >
                     <span>{t('mss.vault.sicherheit.markiert')}</span>
                     <X className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />

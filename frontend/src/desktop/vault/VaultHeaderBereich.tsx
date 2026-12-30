@@ -23,8 +23,6 @@ export interface VaultHeaderBereichProps {
   teamFingerprint?: string | null
   ansicht: VaultAnsicht
   filter: TresorFilter
-  onFilterChange: (next: TresorFilter) => void
-  filterLabels: Record<TresorFilter, string>
   ordnerFilter: string | null
   ordnerFilterName?: string
   ordnerOptionen?: Array<{ value: string; label: string }>

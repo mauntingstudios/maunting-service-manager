@@ -13,12 +13,9 @@ import { TresorVorschau } from './TresorVorschau'
 import { analysierePasswortSicherheit, type PasswortSicherheitsAnalyse } from './vaultSicherheit'
 import type { VaultItem } from './vaultEintrag'
 
-export interface SicherheitscheckErgebnis {
-  geprueft: number
-  gefunden: number
-}
-
 export type SicherheitscheckTab = 'lecks' | 'schwach' | 'mehrfach'
+
+const TABS: SicherheitscheckTab[] = ['lecks', 'schwach', 'mehrfach']
 
 export interface SicherheitscheckDialogProps {
   offen: boolean
@@ -36,8 +33,6 @@ export interface SicherheitscheckDialogProps {
   onErneutPruefen?: () => void
   /** Öffnet den betroffenen Eintrag direkt in der Passwortliste und markiert ihn. */
   onEintragWaehlen?: (item: VaultItem) => void
-  /** Abwärtskompatibles Callback (für bestehende Aufrufer). */
-  onFertig?: (ergebnis: SicherheitscheckErgebnis) => void
 }
 
 export function SicherheitscheckDialog({
@@ -53,8 +48,12 @@ export function SicherheitscheckDialog({
   onErneutPruefen,
   onEintragWaehlen,
 }: SicherheitscheckDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [tab, setTab] = useState<SicherheitscheckTab>('lecks')
+  const prozentFormat = useMemo(
+    () => new Intl.NumberFormat(i18n.language, { style: 'percent' }),
+    [i18n.language],
+  )
 
   const analyse = useMemo(
     () => analyseProp ?? analysierePasswortSicherheit(eintraege),
@@ -123,16 +122,34 @@ export function SicherheitscheckDialog({
     )
   }
 
+  const tabTasten = (e: React.KeyboardEvent<HTMLButtonElement>, aktuell: SicherheitscheckTab) => {
+    const idx = TABS.indexOf(aktuell)
+    let ziel: number | null = null
+    if (e.key === 'ArrowRight') ziel = (idx + 1) % TABS.length
+    else if (e.key === 'ArrowLeft') ziel = (idx - 1 + TABS.length) % TABS.length
+    else if (e.key === 'Home') ziel = 0
+    else if (e.key === 'End') ziel = TABS.length - 1
+    if (ziel === null) return
+    e.preventDefault()
+    const naechster = TABS[ziel]
+    setTab(naechster)
+    document.getElementById(`sicherheitscheck-tab-${naechster}`)?.focus()
+  }
+
   const reiter = (id: SicherheitscheckTab, label: string, count: number, kritisch = false) => {
     const aktiv = tab === id
     return (
       <button
         key={id}
+        id={`sicherheitscheck-tab-${id}`}
         type="button"
         role="tab"
         aria-selected={aktiv}
+        aria-controls={`sicherheitscheck-panel-${id}`}
+        tabIndex={aktiv ? 0 : -1}
         onClick={() => setTab(id)}
-        className={`flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+        onKeyDown={(e) => tabTasten(e, id)}
+        className={`flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${
           aktiv
             ? 'bg-surface-container-highest text-on-surface shadow-sm'
             : 'text-on-surface-variant hover:text-on-surface'
@@ -202,7 +219,12 @@ export function SicherheitscheckDialog({
             {reiter('mehrfach', t('mss.vault.sicherheit.tabMehrfach'), analyse.mehrfach.length)}
           </div>
 
-          <div className="max-h-[min(52dvh,22rem)] overflow-y-auto space-y-2.5 pr-0.5">
+          <div
+            role="tabpanel"
+            id={`sicherheitscheck-panel-${tab}`}
+            aria-labelledby={`sicherheitscheck-tab-${tab}`}
+            className="max-h-[min(52dvh,22rem)] overflow-y-auto space-y-2.5 pr-0.5"
+          >
             {tab === 'lecks' && (
               <>
                 {checkStatus === 'aus' && (
@@ -227,7 +249,7 @@ export function SicherheitscheckDialog({
                       renderEintragZeile(
                         item,
                         <span className="rounded-full bg-status-destructive/15 px-2 py-0.5 text-label-sm font-semibold text-status-destructive">
-                          {t('mss.vault.leckGefunden', { count, anzahl: count.toLocaleString() })}
+                          {t('mss.vault.leckGefunden', { count, anzahl: count.toLocaleString(i18n.language) })}
                         </span>,
                       ),
                     )}
@@ -251,7 +273,7 @@ export function SicherheitscheckDialog({
                       renderEintragZeile(
                         item,
                         <span className="rounded-full bg-status-warning/15 px-2 py-0.5 text-label-sm font-semibold text-status-warning">
-                          {punkte} %
+                          {prozentFormat.format(punkte / 100)}
                         </span>,
                       ),
                     )}

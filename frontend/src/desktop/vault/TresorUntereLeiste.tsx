@@ -122,10 +122,15 @@ export function TresorUntereLeiste({
             <span className="relative">
               <MoreHorizontal className={SYMBOL} aria-hidden="true" />
               {sicherheitWarnungen > 0 && (
-                <span
-                  className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-status-warning"
-                  aria-hidden="true"
-                />
+                <>
+                  <span
+                    className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-status-warning"
+                    aria-hidden="true"
+                  />
+                  <span className="sr-only">
+                    {` (${sicherheitWarnungen})`}
+                  </span>
+                </>
               )}
             </span>
             <span>{t('mss.vault.dashboard.mehr')}</span>

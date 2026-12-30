@@ -1495,7 +1495,9 @@ def _blobs_umhaengen(db: Session, alt: str, neu: str) -> None:
     )
 
 
-def rotation_vorbereiten_team(db: Session, team: Team, bucket_id: str) -> None:
+def rotation_vorbereiten_team(
+    db: Session, team: Team, bucket_id: str, *, commit: bool = True
+) -> None:
     gesperrt = db.query(Team).filter(Team.id == team.id).with_for_update().first()
     if gesperrt is not None:
         team = gesperrt
@@ -1512,10 +1514,13 @@ def rotation_vorbereiten_team(db: Session, team: Team, bucket_id: str) -> None:
     _setze_bucket_freeze_state(db, team.vault_bucket_id, "frozen")
     team.vault_pending_bucket_id = neu
     team.vault_rotation_state = "prepared"
-    db.commit()
+    if commit:
+        db.commit()
 
 
-def rotation_commit_team(db: Session, team: Team) -> None:
+def rotation_commit_team(
+    db: Session, team: Team, *, commit: bool = True
+) -> None:
     gesperrt = db.query(Team).filter(Team.id == team.id).with_for_update().first()
     if gesperrt is not None:
         team = gesperrt
@@ -1538,7 +1543,8 @@ def rotation_commit_team(db: Session, team: Team) -> None:
     team.vault_pending_bucket_id = None
     team.vault_rotation_state = "committed"
     team.vault_needs_rotation = False
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def _rotation_gesperrt_team(db: Session, team: Team) -> Team:
@@ -1643,6 +1649,8 @@ def rotation_vorbereiten_privat(
     bucket_id: str,
     salt: str,
     kdf_version: int = 1,
+    *,
+    commit: bool = True,
 ) -> None:
     setting = db.scalar(
         select(VaultUserSetting).where(VaultUserSetting.konto_index == konto.index).with_for_update()
@@ -1665,10 +1673,13 @@ def rotation_vorbereiten_privat(
     setting.pending_kdf_version = kdf_version
     setting.rotation_state = "prepared"
     setting.updated_at = _now()
-    db.commit()
+    if commit:
+        db.commit()
 
 
-def rotation_commit_privat(db: Session, konto: TresorKonto) -> None:
+def rotation_commit_privat(
+    db: Session, konto: TresorKonto, *, commit: bool = True
+) -> None:
     setting = db.scalar(
         select(VaultUserSetting).where(VaultUserSetting.konto_index == konto.index).with_for_update()
     ) or einstellung(db, konto)
@@ -1686,7 +1697,8 @@ def rotation_commit_privat(db: Session, konto: TresorKonto) -> None:
     setting.pending_kdf_version = None
     setting.rotation_state = "committed"
     setting.updated_at = _now()
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def rotation_abbrechen_privat(db: Session, konto: TresorKonto) -> None:

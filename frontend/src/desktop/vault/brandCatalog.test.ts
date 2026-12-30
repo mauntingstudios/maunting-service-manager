@@ -419,7 +419,6 @@ describe('brandCatalog - Multi-Brand Vector Logo System', () => {
 
   it('contains 1300+ brands including Microsoft, Minecraft, Epic Games, Gaijin, Jobcenter, Braun and Manscaped', () => {
     expect(BRAND_CATALOG.length).toBeGreaterThanOrEqual(1300)
-    expect(getBrandIcon('Microsoft', 'microsoft.com')({})?.props).toBeTruthy()
     const check = (name: string, url: string, expected: string) => {
       const Icon = getBrandIcon(name, url)
       const { container } = render(React.createElement(Icon))

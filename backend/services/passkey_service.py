@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -43,7 +44,6 @@ from sqlalchemy.orm import Session
 
 from config import TAURI_ORIGINS, get_cors_origins, settings
 from models import BackupCode, LoginChallenge, User, UserPasskey
-from models.login_challenge import hash_challenge_token
 from services import login_challenge_service
 
 
@@ -497,10 +497,13 @@ def _rotations_quittung_hash(
     else:
         return None
     roh = f"{_ZWECK_ROTATIONS_QUITTUNG}:{user_id}:{scope}:{pending_bucket_id.lower()}:{art}:{material}"
-    return hash_challenge_token(roh)
+    key = settings.secret_key.encode("utf-8")
+    return hmac.new(key, roh.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def rotations_quittung_loeschen(db: Session, user_id: int, *, scope: str) -> None:
+def rotations_quittung_loeschen(
+    db: Session, user_id: int, *, scope: str, commit: bool = True
+) -> None:
     """Verwirft alle offenen Rotations-Quittungen fuer Konto und Scope."""
     alle = (
         db.query(LoginChallenge)
@@ -517,10 +520,10 @@ def rotations_quittung_loeschen(db: Session, user_id: int, *, scope: str) -> Non
             if json.loads(zeile.payload_json or "{}").get("scope") == scope:
                 db.delete(zeile)
                 geaendert = True
-        except Exception:
+        except (json.JSONDecodeError, TypeError):
             db.delete(zeile)
             geaendert = True
-    if geaendert:
+    if geaendert and commit:
         db.commit()
 
 
@@ -532,6 +535,7 @@ def rotations_quittung_ausstellen(
     pending_bucket_id: str,
     otp_code: str | None,
     passkey: dict | None,
+    commit: bool = True,
 ) -> None:
     """Hinterlegt nach erfolgreichem prepare-2FA-Nachweis eine Einmal-Quittung."""
     if not user.two_factor_enabled:
@@ -541,7 +545,19 @@ def rotations_quittung_ausstellen(
     )
     if digest is None:
         return
-    rotations_quittung_loeschen(db, user.id, scope=scope)
+    rotations_quittung_loeschen(db, user.id, scope=scope, commit=False)
+    # Verbrauchte Zeile mit identischem Hash entfernen, damit ein erneutes
+    # prepare im selben TOTP-Fenster nicht an unique(token_hash) scheitert.
+    bestehend = db.scalar(
+        select(LoginChallenge).where(
+            LoginChallenge.token_hash == digest,
+            LoginChallenge.purpose == _ZWECK_ROTATIONS_QUITTUNG,
+            LoginChallenge.user_id == user.id,
+        )
+    )
+    if bestehend is not None:
+        db.delete(bestehend)
+        db.flush()
     jetzt = _jetzt()
     db.add(
         LoginChallenge(
@@ -553,7 +569,8 @@ def rotations_quittung_ausstellen(
             created_at=jetzt,
         )
     )
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def rotations_quittung_einloesen(
@@ -564,6 +581,7 @@ def rotations_quittung_einloesen(
     pending_bucket_id: str | None,
     otp_code: str | None,
     passkey: dict | None,
+    commit: bool = True,
 ) -> bool:
     """Loest eine passende, noch offene Einmal-Quittung genau einmal ein."""
     if not pending_bucket_id or not user.two_factor_enabled:
@@ -588,8 +606,47 @@ def rotations_quittung_einloesen(
     if zeile is None:
         return False
     zeile.consumed_at = jetzt
-    db.commit()
+    if commit:
+        db.commit()
     return True
+
+
+def rotations_commit_nachweis_pruefen(
+    db: Session,
+    user: User,
+    *,
+    scope: str,
+    pending_bucket_id: str | None,
+    password: str | None,
+    otp_code: str | None,
+    passkey: dict | None,
+    commit: bool = False,
+) -> str | None:
+    """Prueft frischen Nachweis oder loest die zugehoerige prepare-Quittung ein.
+
+    Liefert ``None`` bei Erfolg, sonst den Ablehnungsgrund (403).
+    """
+    fehlt = frischer_nachweis_fehlt(
+        db,
+        user,
+        password=password,
+        otp_code=otp_code,
+        passkey=passkey,
+        zweck="vault_rotation",
+    )
+    if not fehlt:
+        return None
+    if rotations_quittung_einloesen(
+        db,
+        user,
+        scope=scope,
+        pending_bucket_id=pending_bucket_id,
+        otp_code=otp_code,
+        passkey=passkey,
+        commit=commit,
+    ):
+        return None
+    return fehlt
 
 
 def frischer_nachweis_fehlt(

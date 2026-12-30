@@ -1406,6 +1406,16 @@ export const useVaultStore = create<VaultState>((set, get) => {
           body: JSON.stringify({ bucket_id: neueBucketId, auth_token: neuerAuthToken }),
         })
       } catch (err) {
+        const status = err instanceof SanitizedApiError ? err.status : 0
+        if (status === 403 || status === 410) {
+          if (istAbgebrochen()) return false
+          set({
+            rotationState: 'committed',
+            pendingBucketId: null,
+            unlockError: err instanceof Error ? err.message : i18n.t('mss.vault.errors.cryptoUnavailable'),
+          })
+          return false
+        }
         still(err, 'vaultStore:rotatePassword.blindRegister')
       }
       if (istAbgebrochen()) return false

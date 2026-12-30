@@ -1063,7 +1063,7 @@ def prepare_team_vault_rotation(
     _assert_team_vault_owner(db, team, user)
     _team_rotationsnachweis(db, user, payload)
     try:
-        vault_service.rotation_vorbereiten_team(db, team, payload.bucket_id)
+        vault_service.rotation_vorbereiten_team(db, team, payload.bucket_id, commit=False)
     except vault_service.VaultZurueckgesetzt as exc:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="Dieser Tresor wurde zurückgesetzt.") from exc
     except vault_service.VaultBucketAccessDenied as exc:
@@ -1075,7 +1075,9 @@ def prepare_team_vault_rotation(
         pending_bucket_id=payload.bucket_id,
         otp_code=payload.otp_code,
         passkey=payload.passkey.model_dump() if payload.passkey else None,
+        commit=False,
     )
+    db.commit()
     audit_service.record_privileged_action(
         db,
         user_id=user.id,
@@ -1102,25 +1104,23 @@ def commit_team_vault_rotation(
         if team.vault_rotation_state == "prepared"
         else None
     )
-    fehlt = passkey_service.frischer_nachweis_fehlt(
-        db,
-        user,
-        password=payload.password,
-        otp_code=payload.otp_code,
-        passkey=passkey_dict,
-        zweck="vault_rotation",
-    )
-    if fehlt and not passkey_service.rotations_quittung_einloesen(
+    fehlt = passkey_service.rotations_commit_nachweis_pruefen(
         db,
         user,
         scope=f"team:{team.id}",
         pending_bucket_id=pending_bucket,
+        password=payload.password,
         otp_code=payload.otp_code,
         passkey=passkey_dict,
-    ):
+        commit=False,
+    )
+    if fehlt:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=fehlt)
-    vault_service.rotation_commit_team(db, team)
-    passkey_service.rotations_quittung_loeschen(db, user.id, scope=f"team:{team.id}")
+    vault_service.rotation_commit_team(db, team, commit=False)
+    passkey_service.rotations_quittung_loeschen(
+        db, user.id, scope=f"team:{team.id}", commit=False
+    )
+    db.commit()
     audit_service.record_privileged_action(
         db,
         user_id=user.id,

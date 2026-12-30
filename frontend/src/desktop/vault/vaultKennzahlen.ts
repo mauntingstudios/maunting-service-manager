@@ -10,9 +10,10 @@
  * Sicherheitscheck tatsächlich gelaufen ist.
  */
 import { istBekannteKategorie, type VaultItem } from './vaultEintrag'
-import { pfadVon } from './tresorOrdner'
+import { sichtbareEintraege as sichtbareOrdnerEintraege } from './tresorOrdner'
 
 const TAG = 24 * 60 * 60 * 1000
+const ORDNER_TIEFE = 50
 
 export const TRESOR_FILTER = ['alle', 'passwoerter', 'notizen', 'karten', 'dateien'] as const
 export type TresorFilter = (typeof TRESOR_FILTER)[number]
@@ -25,7 +26,7 @@ export function istSichtbar(item: VaultItem): boolean {
 }
 
 export function sichtbareEintraege(items: VaultItem[]): VaultItem[] {
-  return items.filter(istSichtbar)
+  return sichtbareOrdnerEintraege(items).filter((item) => istBekannteKategorie(item.category))
 }
 
 export function passtZumFilter(item: VaultItem, filter: TresorFilter): boolean {
@@ -253,6 +254,18 @@ function gehoertZuBereich(item: VaultItem, bereich: OrdnerBereich): boolean {
   return kategorie === 'datei' || kategorie === 'album'
 }
 
+function ordnerVorfahrenIds(ordnerId: string | undefined, ordnerMap: Map<string, VaultItem>): string[] {
+  const ids: string[] = []
+  let aktuell = ordnerId
+  while (aktuell && ids.length < ORDNER_TIEFE) {
+    const o = ordnerMap.get(aktuell)
+    if (!o) break
+    ids.push(o.id)
+    aktuell = o.ordner
+  }
+  return ids
+}
+
 /**
  * Liefert ausschließlich Ordner, die zum jeweiligen Bereich gehören.
  * Abwärtskompatibel für Bestandsdaten ohne `extra.bereich`: ein Ordner
@@ -262,12 +275,13 @@ function gehoertZuBereich(item: VaultItem, bereich: OrdnerBereich): boolean {
 export function ordnerFuerBereich(items: VaultItem[], bereich: OrdnerBereich): VaultItem[] {
   const sichtbar = sichtbareEintraege(items)
   const alleOrdner = sichtbar.filter((item) => item.category === 'ordner')
+  const ordnerMap = new Map(alleOrdner.map((o) => [o.id, o]))
   const ordnerMitBereichInhalt = new Set<string>()
 
   for (const item of sichtbar) {
     if (!item.ordner || !gehoertZuBereich(item, bereich)) continue
-    for (const vorfahre of pfadVon(item.ordner, alleOrdner)) {
-      ordnerMitBereichInhalt.add(vorfahre.id)
+    for (const vorfahreId of ordnerVorfahrenIds(item.ordner, ordnerMap)) {
+      ordnerMitBereichInhalt.add(vorfahreId)
     }
   }
 
@@ -291,11 +305,13 @@ export function ordnerAnzahlFuerBereich(
   bereich: 'passwoerter' | 'notizen',
 ): number {
   const sichtbar = sichtbareEintraege(items)
-  const alleOrdner = sichtbar.filter((item) => item.category === 'ordner')
+  const ordnerMap = new Map(
+    sichtbar.filter((item) => item.category === 'ordner').map((o) => [o.id, o]),
+  )
   return sichtbar.filter(
     (item) =>
       gehoertZuBereich(item, bereich) &&
       item.ordner &&
-      pfadVon(item.ordner, alleOrdner).some((vorfahre) => vorfahre.id === ordnerId),
+      ordnerVorfahrenIds(item.ordner, ordnerMap).includes(ordnerId),
   ).length
 }

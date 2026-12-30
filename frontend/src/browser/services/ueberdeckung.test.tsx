@@ -373,7 +373,7 @@ describe('Sichtbarkeit der Tabs', () => {
     await aufdecken(menue)
   })
 
-  it('verdeckt Tabs, wenn ein Overlay mit data-msb-verdeckt (z. B. PasskeyFernBestaetigung) erscheint', async () => {
+  it('verdeckt Tabs, wenn ein Overlay mit data-msb-verdeckt erscheint', async () => {
     useTabsStore.setState({ aktivId: 'tab-a' })
     const main = document.createElement('main')
     setzeRect(main, box(0, 0, 1280, 800))

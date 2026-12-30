@@ -1306,9 +1306,12 @@ export function TresorGalerie({
                 className="mb-5"
                 style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${Math.ceil(gruppe.items.length / 6) * kante + 36}px` }}
               >
-                <div className="sticky top-0 z-10 -mx-0.5 mb-2 flex items-center justify-between gap-2 bg-surface/85 px-2.5 py-1.5 backdrop-blur-md sm:mx-0 sm:px-0">
+                <div className="sticky top-0 z-10 mb-2 flex items-center justify-between gap-2 bg-surface/85 px-2.5 py-1.5 backdrop-blur-md sm:px-0">
                   <h3 className="text-xs font-semibold text-on-surface">{gruppe.titel}</h3>
-                  <span className="rounded-full bg-surface-container px-2 py-0.5 text-label-sm text-on-surface-variant">
+                  <span
+                    aria-label={`${gruppe.items.length} ${gruppe.titel}`}
+                    className="rounded-full bg-surface-container px-2 py-0.5 text-label-sm text-on-surface-variant"
+                  >
                     {gruppe.items.length}
                   </span>
                 </div>
