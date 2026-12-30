@@ -130,6 +130,17 @@ def test_plan_zusammenfassung_und_modell_antwort():
 
 
 def test_update_plan_in_allen_kontexten_verfuegbar():
+    from services.ai_tools.server_tools import (
+        provider_tool_definitions,
+        reset_tool_definitions_cache_for_tests,
+    )
+
+    reset_tool_definitions_cache_for_tests()
+    provider_names = {
+        (entry.get("function") or {}).get("name")
+        for entry in provider_tool_definitions()
+    }
+    assert "update_plan" in provider_names
     assert "update_plan" in WERKZEUGE
     assert "update_plan" in PLAN_TOOLS
     assert "update_plan" in GEHIRN_TOOLS
