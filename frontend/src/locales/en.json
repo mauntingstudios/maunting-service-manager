@@ -1964,6 +1964,14 @@
       "search_audit_log": "Searched the audit log",
       "read_audit_summary": "Read audit summary"
     },
+    "plan": {
+      "regionLabel": "Task list",
+      "completedTitle": "Completed",
+      "idleTitle": "Task list",
+      "toggleExpand": "Expand task list",
+      "toggleCollapse": "Collapse task list",
+      "dismiss": "Dismiss task list"
+    },
     "toolsRunning": {
       "project_create": "I am creating the project",
       "project_workspace": "I am working in the project workspace",

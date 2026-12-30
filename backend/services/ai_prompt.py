@@ -1058,6 +1058,20 @@ Nenne in deinen Ausgaben nie interne Modellnamen, Modellfamilien oder Anbieter."
 # SKILLS und GEHEIMNISSE eingesetzt — er steht jetzt als eigene, als Daten
 # gekennzeichnete `user`-Nachricht direkt hinter dem Prompt
 # (`ai_context_service._skill_index_message`); warum, steht dort.
+#: Die sichtbare Aufgabenliste (`update_plan`) fuer mehrschrittige Auftraege
+#: in allen Domaenen — bewusst knapp und eindeutig formuliert, damit auch
+#: kleinere lokale und 30B-Modelle sie zuverlaessig erstellen und abhaken.
+ARBEITSPLAN = """\
+Aufgabenliste (update_plan):
+- Bei jedem Auftrag mit 3 oder mehr Arbeitsschritten (egal ob Coding, Server, Dokumente, Recherche, Planung oder Sprache) rufst du sofort zu Beginn `update_plan` auf.
+- Bei einfachen Fragen, Smalltalk oder kurzen 1-2-Schritt-Antworten rufst du `update_plan` NICHT auf.
+- Uebergib bei jedem Aufruf immer die komplette Liste `steps` mit `{title, status}`.
+- Erlaubte Statuswerte: `pending`, `in_progress`, `done`, `skipped`, `failed`.
+- Halte jeden Titel kurz und natuerlich (2-6 Woerter), ohne Nummern wie „Schritt 1:“ oder „1.“.
+- Markiere den Schritt, an dem du gerade arbeitest, als `in_progress`.
+- Sobald ein Schritt abgeschlossen ist, aktualisiere die Liste sofort (am besten parallel zum naechsten Werkzeugaufruf) und setze ihn auf `done`.
+- Beende keinen mehrschrittigen Auftrag, ohne abgeschlossene Schritte vorher auf `done` zu setzen."""
+
 BLOECKE = (
     ROLLE,
     # Direkt hinter ROLLE: beides zusammen sagt, wer hier spricht — erst die
@@ -1081,6 +1095,7 @@ BLOECKE = (
     # — nur haben sie im Gespraech ein anderes Schicksal als die Ansage.
     BUENDELN,
     KEIN_STUMMER_ZUG,
+    ARBEITSPLAN,
     # Unmittelbar dahinter, weil es dieselbe Frage von der anderen Seite
     # beantwortet: MITREDEN sagt, dass geredet wird, waehrend gearbeitet wird —
     # BELEGE sagt, wie das Gefundene danach aussieht. Zusammen gelesen ergeben
@@ -1147,6 +1162,7 @@ GEHIRN_BLOECKE = (
     GEHIRN_EINWURF,
     BUENDELN,
     KEIN_STUMMER_ZUG,
+    ARBEITSPLAN,
     BELEGE,
     RUECKFRAGEN,
     ERMESSEN,
@@ -1379,6 +1395,7 @@ REALTIME_BLOECKE = (
     MITREDEN,
     BUENDELN,
     KEIN_STUMMER_ZUG,
+    ARBEITSPLAN,
     BELEGE,
     RUECKFRAGEN,
     ERMESSEN,

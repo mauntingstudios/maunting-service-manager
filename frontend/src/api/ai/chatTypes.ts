@@ -1,4 +1,8 @@
+import type { AgentPlanStep, AgentPlanStepStatus } from '@maunting/ui'
 import type { AiToolUse, AiWriteTool } from '../ai'
+
+export type AiPlanStepStatus = AgentPlanStepStatus
+export type AiPlanStep = AgentPlanStep
 
 /**
  * Welches Fenster. `primary` ist der Dauerchat, in den der Mensch tippt;
@@ -262,6 +266,8 @@ export type AiStreamEvent =
   // Ein gerade ausgefuehrtes Lesewerkzeug — macht sichtbar, worauf die Antwort
   // beruht.
   | { event: 'tool'; data: AiToolUse }
+  // Aktuelle Aufgabenliste (To-Do-Plan) des laufenden Auftrags.
+  | { event: 'plan'; data: { steps: AiPlanStep[] } }
   // Was gleich läuft, gemeldet **bevor** es läuft. Flüchtig: das Ereignis
   // landet nicht im Abzug, weil es keine Tatsache über die Antwort ist,
   // sondern eine Anzeige während der Arbeit. Nach einem Neuladen mitten im
@@ -346,6 +352,7 @@ export interface AiRunSnapshot {
    * geht das nicht mehr.
    */
   sections: AiSection[]
+  plan?: AiPlanStep[]
   question: AiQuestion | null
   proposals: AiActionProposal[]
   stop_reason: string | null
@@ -385,7 +392,7 @@ export interface AiRunInfo {
  * handgepflegte Kopie.
  */
 export const STREAM_EVENTS: readonly AiStreamEvent['event'][] = [
-  'message', 'delta', 'reasoning', 'tool', 'tool_plan', 'question', 'compacted',
+  'message', 'delta', 'reasoning', 'tool', 'plan', 'tool_plan', 'question', 'compacted',
   'proposal', 'action', 'done', 'error', 'snapshot', 'segment', 'run',
 ]
 

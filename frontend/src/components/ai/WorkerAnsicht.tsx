@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { AiActionProposal, AiRunInfo } from '@/api/ai'
 import { aiApi } from '@/api/ai'
 import { SanitizedApiError } from '@/api/client'
-import { Button, Kurzinfo } from '@maunting/ui'
+import { AgentPlanBar, Button, Kurzinfo } from '@maunting/ui'
 import { ChatHintergrund } from '@/features/chatHintergrund'
 import { AI_ZUSTELLUNG_EVENT } from '@/lib/aiZustellung'
 import { toast } from '@/stores/toastStore'
@@ -48,7 +48,7 @@ export function WorkerAnsicht({ conversationId, compact = false, onClose }: Work
   const [amEnde, setAmEnde] = useState(true)
 
   const {
-    entries, setEntries, streaming, laufendeWerkzeuge, merkeVorschlag, haengeAn,
+    entries, setEntries, streaming, laufendeWerkzeuge, planSchritte, leerePlan, merkeVorschlag, haengeAn,
   } = useAiLauf({
     providerId: null,
     canAttach: false,
@@ -268,6 +268,23 @@ export function WorkerAnsicht({ conversationId, compact = false, onClose }: Work
         }}
       >
         <div className={compact ? 'w-full px-3 py-4' : 'mx-auto w-full max-w-3xl px-3 py-6 sm:px-4'}>
+          {planSchritte.length > 0 && (
+            <AgentPlanBar
+              steps={planSchritte}
+              active={streaming}
+              variant="glass"
+              onDismiss={leerePlan}
+              className="mb-4"
+              labels={{
+                regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
+                completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
+                idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
+                toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
+                toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
+                dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
+              }}
+            />
+          )}
           {verschwunden && !laedt && (
             <div className="py-16 text-center">
               <Sparkles className="mx-auto h-10 w-10 text-primary/70" aria-hidden="true" />

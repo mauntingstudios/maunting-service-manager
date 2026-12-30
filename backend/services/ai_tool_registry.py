@@ -535,7 +535,7 @@ _TABELLE: dict[str, Werkzeug] = {
 
 
 
-from services.ai_tools import audit_tools, cloudflare_read_tools, curseforge_read_tools, database_tools, document_tools, frontend_tools, geo_tools, global_write_tools, hoster_read_tools, monitoring_tools, panel_overview_tools, pass_tools, project_tools, personal_tools, server_history_tools, server_network_tools, server_file_tools, server_mod_tools, server_ops_tools, server_write_tools, shop_tools, system_tools, task_tools, team_tools, tool_discovery, user_tools  # noqa: E402,F401
+from services.ai_tools import audit_tools, cloudflare_read_tools, curseforge_read_tools, database_tools, document_tools, frontend_tools, geo_tools, global_write_tools, hoster_read_tools, monitoring_tools, panel_overview_tools, pass_tools, plan_tools, project_tools, personal_tools, server_history_tools, server_network_tools, server_file_tools, server_mod_tools, server_ops_tools, server_write_tools, shop_tools, system_tools, task_tools, team_tools, tool_discovery, user_tools  # noqa: E402,F401
 
 _DEKLARIERT = {name: spec.werkzeug for name, spec in ALLE.items()}
 _DOPPELT = set(_TABELLE) & set(_DEKLARIERT)
@@ -737,6 +737,7 @@ def verlangt_klick(name: object, vorschau: object = None) -> bool:
 # `_mit_gruppe("worker")` abgeleitet: `wait_until` und `worker_frage` tragen
 # dieselbe Gruppe, sind aber ausdruecklich **keine** Gehirn-Werkzeuge.
 WORKER_STEUERUNG = frozenset({"worker_start", "worker_cancel", "worker_antwort"})
+PLAN_TOOLS = frozenset({"update_plan"})
 VOICE_CONTROL_TOOLS = frozenset(_mit_art("voice_control"))
 
 # Was nur in einem Worker-Lauf etwas zu suchen hat.
@@ -810,7 +811,7 @@ def docs_kontext_schnitt(team_mitglied: bool = False) -> set[str]:
         set(DOCUMENTS_TOOLS)
         - set(DOCS_TEAM_TOOLS)
         - {"list_documents"}
-    ) | set(DOCS_ECOSYSTEM_READ)
+    ) | set(DOCS_ECOSYSTEM_READ) | set(PLAN_TOOLS)
     if team_mitglied:
         erlaubt |= set(DOCS_TEAM_TOOLS)
     return erlaubt

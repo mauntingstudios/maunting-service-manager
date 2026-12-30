@@ -2,8 +2,8 @@ import { ListPlus, TriangleAlert, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 
-import type { AiAttachment, AiMessage } from '@/api/ai'
-import { Button, ChatComposerBanner, Kurzinfo } from '@maunting/ui'
+import type { AiAttachment, AiMessage, AiPlanStep } from '@/api/ai'
+import { AgentPlanBar, Button, ChatComposerBanner, Kurzinfo } from '@maunting/ui'
 import { getPassBrandName } from '@/stores/passSummaryStore'
 import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 
@@ -40,6 +40,10 @@ interface Props {
   slashIndex: number
   setSlashIndex: (index: number) => void
   kontingentSperre: ChatKontingentSperre | null
+  planSchritte?: AiPlanStep[]
+  planAktiv?: boolean
+  onDismissPlan?: () => void
+  singraShell?: boolean
 }
 
 function KontingentBanner({ sperre }: { sperre: ChatKontingentSperre }) {
@@ -122,12 +126,33 @@ export function AiChatComposerHinweise({
   slashIndex,
   setSlashIndex,
   kontingentSperre,
+  planSchritte = [],
+  planAktiv = false,
+  onDismissPlan,
+  singraShell = false,
 }: Props) {
   const { t } = useTranslation()
 
   return (
     <>
             {kontingentSperre && <KontingentBanner sperre={kontingentSperre} />}
+            {planSchritte.length > 0 && (
+              <AgentPlanBar
+                steps={planSchritte}
+                active={planAktiv}
+                variant={singraShell ? 'glass' : 'default'}
+                onDismiss={onDismissPlan}
+                className="mb-2"
+                labels={{
+                  regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
+                  completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
+                  idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
+                  toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
+                  toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
+                  dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
+                }}
+              />
+            )}
             {memoryNoticeDue && scopeKind !== 'docs' && (
               <AiMemoryNotice onAnswered={() => onMemoryNoticeAnswered()} />
             )}

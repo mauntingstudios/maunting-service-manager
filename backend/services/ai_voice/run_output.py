@@ -151,6 +151,11 @@ class VoiceRunOutput:
                 await self._senden({"art": "antworttext", "text": text})
             return True, gesprochen
 
+        if ereignis == "plan":
+            steps = daten.get("steps") if isinstance(daten, dict) and isinstance(daten.get("steps"), list) else []
+            await self._senden({"art": "plan", "steps": steps})
+            return True, False
+
         if ereignis in {"tool_start", "werkzeug_gestartet"}:
             await tool_ereignis_senden(self._senden, ereignis, daten)
             return True, False

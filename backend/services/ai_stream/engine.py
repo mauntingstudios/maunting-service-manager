@@ -856,6 +856,8 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
     rundendeckel = _rundendeckel_fuer_rolle(rolle, run_id)
 
     ai_run_broker.neues_segment(run_id)
+    if isinstance(zustand.get("plan"), list) and zustand["plan"]:
+        ai_run_broker.veroeffentlichen(run_id, "plan", {"steps": zustand["plan"]})
     routing_info = zustand.get("routing") if isinstance(zustand.get("routing"), dict) else None
     ai_run_broker.veroeffentlichen(
         run_id,
