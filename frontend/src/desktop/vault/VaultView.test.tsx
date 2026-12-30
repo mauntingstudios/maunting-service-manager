@@ -119,14 +119,12 @@ describe('VaultView: Archiv und Papierkorb', () => {
   it('zeigt im Tresor nur, was weder archiviert noch gelöscht ist, und trennt Dateien von Passwörtern', () => {
     mitTresor()
     expect(screen.getByText('Bank')).toBeInTheDocument()
-    // „Alle“ mischt keine Dateien/Fotos in die Passwortliste; „Dateien“ zeigt sie gezielt an.
-    expect(screen.queryByText('urlaub.jpg')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.filterDateien') }))
-    expect(screen.getByText('urlaub.jpg')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.filterPasswoerter') }))
+    // Strikte Bereichstrennung: keine Dateien, Fotos oder archivierte/gelöschte Einträge unter Passwörtern.
     expect(screen.queryByText('urlaub.jpg')).not.toBeInTheDocument()
     expect(screen.queryByText('Altes Forum')).not.toBeInTheDocument()
     expect(screen.queryByText('Weg damit')).not.toBeInTheDocument()
+    fireEvent.click(reiter('mss.vault.ansicht.dateien'))
+    expect(screen.getByText('urlaub.jpg')).toBeInTheDocument()
   })
 
   it('zeichnet bei bloßer Aktivität nicht neu', () => {
@@ -680,11 +678,12 @@ describe('VaultView: Direktes Öffnen & Kamera-Vorschau', () => {
   it('öffnet einen Eintrag auch direkt aus der Tresor-Listenansicht', async () => {
     render(<VaultView />)
     fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.tresor')) }))
+    // Weder Bilder noch Dateien dürfen in der Passwortliste auftauchen.
     expect(screen.queryByRole('button', { name: /strand\.jpg/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('mss.vault.dashboard.filterDateien') }))
-    fireEvent.click(screen.getByRole('button', { name: /notiz\.txt/ }))
+    expect(screen.queryByRole('button', { name: /notiz\.txt/ })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.dateien')) }))
+    fireEvent.click(await screen.findByText('notiz.txt'))
 
-    expect(screen.getByRole('tab', { name: new RegExp(i18n.t('mss.vault.ansicht.dateien')) })).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByTestId('tresor-leseansicht', {}, { timeout: 4000 })).toBeInTheDocument()
   })
 

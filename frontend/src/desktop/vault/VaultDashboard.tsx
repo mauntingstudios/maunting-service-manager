@@ -126,6 +126,7 @@ function Kennzahl({
   prozent,
   warm,
   betont,
+  onClick,
 }: {
   label: string
   wert: string
@@ -134,15 +135,16 @@ function Kennzahl({
   prozent?: number | null
   warm?: boolean
   betont?: boolean
+  onClick?: () => void
 }) {
-  return (
-    <section
-      className={`relative overflow-hidden rounded-2xl border p-4 backdrop-blur-md transition-colors ${
-        betont
-          ? 'border-status-success/30 bg-gradient-to-br from-status-success/12 via-surface-container-low/85 to-surface-container-low/85'
-          : 'border-outline-variant/20 bg-surface-container-low/80'
-      }`}
-    >
+  const klassen = `relative w-full overflow-hidden rounded-2xl border p-4 text-left backdrop-blur-md transition-colors ${
+    betont
+      ? 'border-status-success/30 bg-gradient-to-br from-status-success/12 via-surface-container-low/85 to-surface-container-low/85'
+      : 'border-outline-variant/20 bg-surface-container-low/80'
+  } ${onClick ? 'cursor-pointer hover:border-primary/40 hover:bg-surface-container/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60' : ''}`
+
+  const inhalt = (
+    <>
       <div className="relative flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span
@@ -156,6 +158,9 @@ function Kennzahl({
           </span>
           <p className="truncate text-xs font-semibold text-on-surface-variant">{label}</p>
         </div>
+        {onClick && (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-on-surface-variant/60" aria-hidden="true" />
+        )}
       </div>
 
       {prozent !== undefined ? (
@@ -176,8 +181,18 @@ function Kennzahl({
           <p className="relative mt-1.5 truncate text-xs text-on-surface-variant">{hinweis}</p>
         </>
       )}
-    </section>
+    </>
   )
+
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={klassen}>
+        {inhalt}
+      </button>
+    )
+  }
+
+  return <section className={klassen}>{inhalt}</section>
 }
 
 function Schnellaktion({
@@ -483,6 +498,7 @@ export function VaultDashboard({
               prozent={sicherheit.prozent ?? 100}
               warm={sicherheit.prozent != null && sicherheit.prozent < 40}
               betont
+              onClick={onSicherheitscheck}
             />
             <Kennzahl
               label={t('mss.vault.dashboard.eintraege')}
@@ -511,6 +527,7 @@ export function VaultDashboard({
                   <Activity className="h-4 w-4" />
                 )
               }
+              onClick={onSicherheitscheck}
             />
           </div>
 

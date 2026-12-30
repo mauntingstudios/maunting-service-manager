@@ -11,10 +11,10 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { Button, Input, Kurzinfo } from '@maunting/ui'
+import { Button, Dropdown, Input, Kurzinfo } from '@maunting/ui'
 import { toast } from '@/stores/toastStore'
 import type { VaultAnsicht } from './vaultAnsichten'
-import { TRESOR_FILTER, type TresorFilter } from './vaultKennzahlen'
+import { type TresorFilter, type TresorSortierung } from './vaultKennzahlen'
 
 export interface VaultHeaderBereichProps {
   ansichtsTitel: string
@@ -27,7 +27,11 @@ export interface VaultHeaderBereichProps {
   filterLabels: Record<TresorFilter, string>
   ordnerFilter: string | null
   ordnerFilterName?: string
+  ordnerOptionen?: Array<{ value: string; label: string }>
+  onOrdnerFilterChange?: (ordnerId: string | null) => void
   onClearOrdnerFilter: () => void
+  sortierung?: TresorSortierung
+  onSortierungChange?: (sortierung: TresorSortierung) => void
   searchQuery: string
   onSearchQueryChange: (q: string) => void
   onNewEntry: () => void
@@ -61,11 +65,13 @@ export function VaultHeaderBereich({
   teamFingerprint,
   ansicht,
   filter,
-  onFilterChange,
-  filterLabels,
   ordnerFilter,
   ordnerFilterName,
+  ordnerOptionen = [],
+  onOrdnerFilterChange,
   onClearOrdnerFilter,
+  sortierung = 'zuletzt',
+  onSortierungChange,
   searchQuery,
   onSearchQueryChange,
   onNewEntry,
@@ -228,57 +234,64 @@ export function VaultHeaderBereich({
         </div>
       )}
 
-      {/* FILTER, SAMMLUNG UND SUCHE (bei Fotos/Dateien am Handy nur bei Bedarf offen) */}
+      {/* SUCHE, ORDNER & SORTIERUNG (bei Fotos/Dateien am Handy nur bei Bedarf offen) */}
       {hatSuche && (
         <div
           className={`flex flex-col gap-2 border-b border-outline-variant/15 bg-surface-container px-4 py-2 ${
             zeigeSuchleisteMobil ? '' : 'hidden md:flex'
           }`}
         >
-          {ansicht === 'tresor' && (
-            <div className="msm-ohne-rollbalken flex items-center gap-1.5 overflow-x-auto" role="group" aria-label={t('mss.vault.dashboard.werkzeuge')}>
-              {TRESOR_FILTER.map((eintrag) => {
-                const aktiv = filter === eintrag
-                return (
-                  <button
-                    key={eintrag}
-                    type="button"
-                    aria-pressed={aktiv}
-                    onClick={() => onFilterChange(eintrag)}
-                    className={`shrink-0 rounded-full border px-3 py-1 text-xs transition-colors ${
-                      aktiv
-                        ? 'border-primary/40 bg-primary/15 text-primary'
-                        : 'border-outline-variant/40 text-on-surface-variant hover:bg-surface-container'
-                    }`}
-                  >
-                    {filterLabels[eintrag]}
-                  </button>
-                )
-              })}
-              {ordnerFilter && (
-                <button
-                  type="button"
-                  onClick={onClearOrdnerFilter}
-                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-secondary/40 bg-secondary/15 px-3 py-1 text-xs text-secondary"
-                  aria-label={t('mss.vault.dashboard.alleAnsehen')}
-                >
-                  <Folder className="h-3.5 w-3.5 shrink-0" />
-                  <span className="max-w-[10rem] truncate">{ordnerFilterName}</span>
-                  <X className="h-3.5 w-3.5 shrink-0" />
-                </button>
-              )}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[12rem] flex-1 md:max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 h-3.5 w-3.5 text-on-surface-variant" />
+              <Input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => onSearchQueryChange(e.target.value)}
+                placeholder={t('common.search')}
+                aria-label={t('common.search')}
+                className="pl-8 pr-3"
+              />
             </div>
-          )}
-          <div className="relative w-full md:max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 h-3.5 w-3.5 text-on-surface-variant" />
-            <Input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onSearchQueryChange(e.target.value)}
-              placeholder={t('common.search')}
-              aria-label={t('common.search')}
-              className="pl-8 pr-3"
-            />
+
+            {ansicht === 'tresor' && filter === 'passwoerter' && onOrdnerFilterChange && ordnerOptionen.length > 1 && (
+              <div className="w-44 shrink-0 sm:w-48">
+                <Dropdown
+                  value={ordnerFilter ?? ''}
+                  onChange={(wert) => onOrdnerFilterChange(wert || null)}
+                  options={ordnerOptionen}
+                  aria-label={t('mss.vault.dateien.ordner')}
+                />
+              </div>
+            )}
+
+            {ansicht === 'tresor' && onSortierungChange && (
+              <div className="w-44 shrink-0 sm:w-48">
+                <Dropdown
+                  value={sortierung}
+                  onChange={(wert) => onSortierungChange(wert as TresorSortierung)}
+                  options={[
+                    { value: 'zuletzt', label: t('mss.vault.dashboard.sortZuletzt') },
+                    { value: 'alphabetisch', label: t('mss.vault.dashboard.sortAlphabetisch') },
+                    { value: 'neueste', label: t('mss.vault.dashboard.sortNeueste') },
+                  ]}
+                  aria-label={t('mss.vault.dashboard.sortieren')}
+                />
+              </div>
+            )}
+
+            {ansicht === 'tresor' && ordnerFilter && (
+              <button
+                type="button"
+                onClick={onClearOrdnerFilter}
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-3 py-1 text-xs font-medium text-primary hover:bg-primary/15"
+                aria-label={t('mss.vault.dashboard.alleAnsehen')}
+              >
+                <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="max-w-[10rem] truncate">{ordnerFilterName}</span>
+                <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
       )}

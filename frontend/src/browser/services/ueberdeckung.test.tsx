@@ -372,4 +372,21 @@ describe('Sichtbarkeit der Tabs', () => {
     await verdeckenAbwarten(['tab-a', 'tab-panel-whatsapp'])
     await aufdecken(menue)
   })
+
+  it('verdeckt Tabs, wenn ein Overlay mit data-msb-verdeckt (z. B. PasskeyFernBestaetigung) erscheint', async () => {
+    useTabsStore.setState({ aktivId: 'tab-a' })
+    const main = document.createElement('main')
+    setzeRect(main, box(0, 0, 1280, 800))
+    document.body.appendChild(main)
+    render(<Wurzel />)
+
+    const passkeyBanner = document.createElement('div')
+    passkeyBanner.setAttribute('data-msb-verdeckt', '')
+    passkeyBanner.setAttribute('role', 'status')
+    setzeRect(passkeyBanner, box(900, 620, 1264, 780))
+    document.body.appendChild(passkeyBanner)
+
+    await verdeckenAbwarten(['tab-a'])
+    await aufdecken(passkeyBanner)
+  })
 })

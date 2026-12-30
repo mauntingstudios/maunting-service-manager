@@ -250,7 +250,7 @@ const Kachel = memo(function Kachel({
       aria-label={item.service}
       aria-describedby={video ? beschreibung : undefined}
       aria-pressed={ausgewaehlt}
-      className={`group relative aspect-square overflow-hidden rounded-none sm:rounded-md bg-surface-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
+      className={`group relative aspect-square overflow-hidden rounded-sm sm:rounded-lg bg-surface-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${
         ausgewaehlt ? 'ring-2 ring-primary ring-offset-2 ring-offset-surface' : ''
       }`}
     >
@@ -259,7 +259,7 @@ const Kachel = memo(function Kachel({
           src={url}
           alt=""
           draggable={false}
-          className={`h-full w-full object-cover transition-transform ${ausgewaehlt ? 'scale-90 rounded' : 'group-hover:scale-[1.03]'}`}
+          className={`h-full w-full object-cover transition-transform duration-200 ${ausgewaehlt ? 'scale-90 rounded-md' : 'motion-safe:group-hover:scale-[1.03]'}`}
         />
       ) : fehlgeschlagen ? (
         <span className="flex h-full w-full flex-col items-center justify-center gap-1 px-1 text-center text-on-surface-variant">
@@ -1303,12 +1303,17 @@ export function TresorGalerie({
               <section
                 key={gruppe.schluessel}
                 aria-label={gruppe.titel}
-                className="mb-4"
-                style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${Math.ceil(gruppe.items.length / 6) * kante + 32}px` }}
+                className="mb-5"
+                style={{ contentVisibility: 'auto', containIntrinsicSize: `auto ${Math.ceil(gruppe.items.length / 6) * kante + 36}px` }}
               >
-                <h3 className="mb-1.5 px-2.5 text-xs font-semibold text-on-surface sm:px-0">{gruppe.titel}</h3>
+                <div className="sticky top-0 z-10 -mx-0.5 mb-2 flex items-center justify-between gap-2 bg-surface/85 px-2.5 py-1.5 backdrop-blur-md sm:mx-0 sm:px-0">
+                  <h3 className="text-xs font-semibold text-on-surface">{gruppe.titel}</h3>
+                  <span className="rounded-full bg-surface-container px-2 py-0.5 text-label-sm text-on-surface-variant">
+                    {gruppe.items.length}
+                  </span>
+                </div>
                 <div
-                  className="grid grid-cols-3 gap-0.5 sm:gap-1 sm:[grid-template-columns:repeat(auto-fill,minmax(var(--galerie-min),1fr))]"
+                  className="grid grid-cols-3 gap-1 sm:gap-1.5 sm:[grid-template-columns:repeat(auto-fill,minmax(var(--galerie-min),1fr))]"
                   style={{ '--galerie-min': `${kante}px` } as React.CSSProperties}
                 >
                   {gruppe.items.map((item) => (

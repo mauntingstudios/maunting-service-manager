@@ -8,10 +8,13 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Folder,
   MoreHorizontal,
   RotateCcw,
+  ShieldAlert,
   Star,
   Trash2,
+  X,
 } from 'lucide-react'
 import { Blattmenue, Blatteintrag, Button } from '@maunting/ui'
 import { verdeckt } from './zahlung'
@@ -48,6 +51,13 @@ export interface VaultItemRowProps {
   onEdit: (item: VaultItem) => void
   /** Öffnet Dateien/Medien/Ordner/Notizen direkt in ihrer Ansicht. */
   onOpen?: (item: VaultItem) => void
+  /** Name des Ordners, falls der Eintrag einem Ordner zugewiesen ist. */
+  ordnerName?: string
+  /** Dauerhafte Hervorhebung nach Klick aus dem Sicherheitscheck. */
+  isHighlighted?: boolean
+  onClearHighlight?: () => void
+  /** Dezent angezeigtes Risiko-Merkmal aus dem Sicherheitscheck. */
+  sicherheitsHinweis?: 'leck' | 'schwach' | 'mehrfach'
 }
 
 /** Einzelzeile eines Tresor-Eintrags in Liste, Archiv oder Papierkorb. */
@@ -66,6 +76,10 @@ export function VaultItemRow({
   onToggleFavorite,
   onEdit,
   onOpen,
+  ordnerName,
+  isHighlighted = false,
+  onClearHighlight,
+  sicherheitsHinweis,
 }: VaultItemRowProps) {
   const { t } = useTranslation()
   const [blattOffen, setBlattOffen] = useState(false)
@@ -117,7 +131,15 @@ export function VaultItemRow({
   )
 
   return (
-    <div className="group flex items-center justify-between gap-2.5 rounded-xl border border-outline-variant/20 bg-surface-container p-2.5 shadow-sm transition-all hover:bg-surface-container-high sm:p-3">
+    <div
+      data-vault-item-id={item.id}
+      data-highlighted={isHighlighted ? 'true' : undefined}
+      className={`group flex items-center justify-between gap-2.5 px-3 py-2.5 transition-colors sm:px-3.5 ${
+        isHighlighted
+          ? 'relative z-10 bg-primary/12 ring-2 ring-inset ring-primary/80'
+          : 'hover:bg-surface-container-high/75'
+      }`}
+    >
       {/* Logo, Dienst, Benutzer */}
       <div className="flex min-w-0 flex-1 items-center gap-3">
         {kannDirektOeffnen && onOpen ? (
@@ -165,6 +187,35 @@ export function VaultItemRow({
                   <span className="inline-flex shrink-0 items-center rounded-full border border-primary/20 bg-primary/10 px-1.5 py-0.5 text-label-sm font-medium text-primary">
                     {formatTransferBadge(item)}
                   </span>
+                )}
+                {ordnerName && (
+                  <span className="hidden shrink-0 items-center gap-1 rounded-md border border-outline-variant/25 bg-surface-container-high/70 px-1.5 py-0.5 text-label-sm text-on-surface-variant sm:inline-flex">
+                    <Folder className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span className="max-w-[7rem] truncate">{ordnerName}</span>
+                  </span>
+                )}
+                {sicherheitsHinweis && (
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-label-sm font-medium ${
+                      sicherheitsHinweis === 'leck'
+                        ? 'bg-status-destructive/15 text-status-destructive'
+                        : 'bg-status-warning/15 text-status-warning'
+                    }`}
+                  >
+                    <ShieldAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t(`mss.vault.sicherheit.badge_${sicherheitsHinweis}`)}</span>
+                  </span>
+                )}
+                {isHighlighted && onClearHighlight && (
+                  <button
+                    type="button"
+                    onClick={onClearHighlight}
+                    aria-label={t('mss.vault.sicherheit.markierungSchliessen')}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/15 px-1.5 py-0.5 text-label-sm font-medium text-primary hover:bg-primary/25"
+                  >
+                    <span>{t('mss.vault.sicherheit.markiert')}</span>
+                    <X className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  </button>
                 )}
               </div>
 

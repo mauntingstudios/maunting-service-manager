@@ -416,5 +416,23 @@ describe('brandCatalog - Multi-Brand Vector Logo System', () => {
     const { container: unknownBox } = render(React.createElement(BrandIcon, { name: 'Heimnetzwerk Knoten', domainOrUrl: 'https://intranet.local' }))
     expect(unknownBox.querySelector('[data-monogram="HK"]')).toBeTruthy()
   })
+
+  it('contains 1300+ brands including Microsoft, Minecraft, Epic Games, Gaijin, Jobcenter, Braun and Manscaped', () => {
+    expect(BRAND_CATALOG.length).toBeGreaterThanOrEqual(1300)
+    expect(getBrandIcon('Microsoft', 'microsoft.com')({})?.props).toBeTruthy()
+    const check = (name: string, url: string, expected: string) => {
+      const Icon = getBrandIcon(name, url)
+      const { container } = render(React.createElement(Icon))
+      expect(container.querySelector('svg')?.getAttribute('aria-label')).toBe(expected)
+    }
+    check('Microsoft', 'microsoft.com', 'Microsoft')
+    check('Minecraft', 'minecraft.net', 'Minecraft')
+    check('Epic Games', 'epicgames.com', 'Epic Games')
+    check('War Thunder', 'warthunder.com', 'Gaijin / War Thunder')
+    check('Gaijin', 'gaijin.net', 'Gaijin / War Thunder')
+    check('Jobcenter', 'jobcenter.digital', 'Jobcenter')
+    check('Braun', 'braun.de', 'Braun')
+    check('Manscaped', 'manscaped.com', 'Manscaped')
+  })
 })
 

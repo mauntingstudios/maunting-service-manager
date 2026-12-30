@@ -73,7 +73,8 @@ export function PasskeyFernBestaetigung({ onOeffnen }: PasskeyFernBestaetigungPr
 
   return (
     <div
-      className="fixed bottom-[max(1rem,var(--msm-unten-sicher))] right-4 z-40 w-[min(calc(100vw-2rem),22rem)] rounded-xl border border-outline-variant bg-surface-container-high p-4 shadow-xl"
+      data-msb-verdeckt=""
+      className="fixed bottom-[max(1rem,var(--msm-unten-sicher))] right-4 z-50 w-[min(calc(100vw-2rem),22rem)] rounded-xl border border-outline-variant bg-surface-container-high p-4 shadow-xl"
       role="status"
     >
       <div className="flex items-start gap-3">

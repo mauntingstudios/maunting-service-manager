@@ -10,6 +10,7 @@
  * Sicherheitscheck tatsächlich gelaufen ist.
  */
 import { istBekannteKategorie, type VaultItem } from './vaultEintrag'
+import { pfadVon } from './tresorOrdner'
 
 const TAG = 24 * 60 * 60 * 1000
 
@@ -241,4 +242,60 @@ export function zuletztVerwendet(items: VaultItem[], anzahl = 5): VaultItem[] {
 export function geraeteMitZugang(geraete: { is_approved?: boolean }[] | null): number | null {
   if (!geraete) return null
   return geraete.filter((geraet) => geraet.is_approved !== false).length
+}
+
+export type OrdnerBereich = 'passwoerter' | 'notizen' | 'dateien'
+
+function gehoertZuBereich(item: VaultItem, bereich: OrdnerBereich): boolean {
+  const kategorie = item.category ?? 'login'
+  if (bereich === 'passwoerter') return kategorie === 'login' || kategorie === 'authenticator'
+  if (bereich === 'notizen') return kategorie === 'secure_note'
+  return kategorie === 'datei' || kategorie === 'album'
+}
+
+/**
+ * Liefert ausschließlich Ordner, die zum jeweiligen Bereich gehören.
+ * Abwärtskompatibel für Bestandsdaten ohne `extra.bereich`: ein Ordner
+ * erscheint unter „Passwörter“ nur dann, wenn er explizit dafür angelegt
+ * wurde oder mindestens ein Passwort (auch in Unterordnern) enthält.
+ */
+export function ordnerFuerBereich(items: VaultItem[], bereich: OrdnerBereich): VaultItem[] {
+  const sichtbar = sichtbareEintraege(items)
+  const alleOrdner = sichtbar.filter((item) => item.category === 'ordner')
+  const ordnerMitBereichInhalt = new Set<string>()
+
+  for (const item of sichtbar) {
+    if (!item.ordner || !gehoertZuBereich(item, bereich)) continue
+    for (const vorfahre of pfadVon(item.ordner, alleOrdner)) {
+      ordnerMitBereichInhalt.add(vorfahre.id)
+    }
+  }
+
+  return alleOrdner
+    .filter((ordner) => {
+      const explizit = ordner.extra?.bereich
+      if (bereich === 'dateien') {
+        if (explizit === 'passwoerter' && !ordnerMitBereichInhalt.has(ordner.id)) return false
+        if (explizit === 'notizen' && !ordnerMitBereichInhalt.has(ordner.id)) return false
+        return true
+      }
+      return explizit === bereich || ordnerMitBereichInhalt.has(ordner.id)
+    })
+    .sort((a, b) => a.service.localeCompare(b.service, 'de'))
+}
+
+/** Anzahl der Einträge eines Bereichs in einem Ordner (inkl. Unterordner). */
+export function ordnerAnzahlFuerBereich(
+  items: VaultItem[],
+  ordnerId: string,
+  bereich: 'passwoerter' | 'notizen',
+): number {
+  const sichtbar = sichtbareEintraege(items)
+  const alleOrdner = sichtbar.filter((item) => item.category === 'ordner')
+  return sichtbar.filter(
+    (item) =>
+      gehoertZuBereich(item, bereich) &&
+      item.ordner &&
+      pfadVon(item.ordner, alleOrdner).some((vorfahre) => vorfahre.id === ordnerId),
+  ).length
 }

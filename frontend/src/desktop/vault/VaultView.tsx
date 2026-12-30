@@ -44,13 +44,19 @@ import { fehlerText } from './tresorFehler'
 import { TransferToTeamVaultModal } from './TransferToTeamVaultModal'
 import type { VaultAnsicht } from './vaultAnsichten'
 import {
+  ordnerAnzahlFuerBereich,
+  ordnerFuerBereich,
   passtZumFilter,
   sichtbareEintraege,
+  sortiereEintraege,
   zaehleEintraege,
   type Sammlung,
   type StandardKategorieDef,
   type TresorFilter,
+  type TresorSortierung,
 } from './vaultKennzahlen'
+import { checkPasswordLeak, isLeakCheckEnabled, leakCheckGewaehlt, MIN_LEAK_CHECK_PASSWORD_LENGTH } from './leakChecker'
+import { analysierePasswortSicherheit, zaehleSicherheitsRisiken } from './vaultSicherheit'
 import { VaultDashboard, type SicherheitscheckStand } from './VaultDashboard'
 import { VaultSidebar } from './VaultSidebar'
 import { TresorUntereLeiste } from './TresorUntereLeiste'
@@ -434,8 +440,14 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
   }
 
   const [ansicht, setAnsicht] = useState<Ansicht>('uebersicht')
-  const [filter, setFilter] = useState<TresorFilter>('alle')
+  const [filter, setFilter] = useState<TresorFilter>('passwoerter')
   const [ordnerFilter, setOrdnerFilter] = useState<string | null>(null)
+  const [sortierung, setSortierung] = useState<TresorSortierung>('zuletzt')
+  const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null)
+  const [leckTreffer, setLeckTreffer] = useState<Record<string, number>>({})
+  const [checkStatus, setCheckStatus] = useState<'idle' | 'aus' | 'offline' | 'leer' | 'laeuft' | 'fertig'>('idle')
+  const [autoCheckLauf, setAutoCheckLauf] = useState(0)
+  const checkLaufRef = useRef(0)
   const [kopfVersteckt, setKopfVersteckt] = useState(false)
   const letzteScrollY = useRef(0)
 
@@ -704,6 +716,9 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         ordner: modalOrdner || undefined,
       })
       setIsModalOpen(false)
+      if (editingItemId && highlightedItemId === editingItemId) {
+        setHighlightedItemId(null)
+      }
       toast.success(t('common.saved'))
     } catch (err) {
       toast.error(fehlerText(err, t('mss.vault.speichernFehlgeschlagen')))
@@ -789,6 +804,34 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
     }
   }
 
+  const handleNeuerPasswortOrdner = async () => {
+    const name = await prompt({
+      message: t('mss.vault.dashboard.sammlungName'),
+      confirmText: t('mss.vault.dashboard.sammlungAnlegen'),
+    })
+    if (!name?.trim()) return
+    try {
+      const id = await activeOrdnerAnlegen(name.trim())
+      if (isTeam) {
+        const eintrag = useTeamVaultStore.getState().items.find((item) => item.id === id)
+        if (eintrag) {
+          await teamStore.saveItem({ ...eintrag, extra: { ...(eintrag.extra ?? {}), bereich: 'passwoerter' } })
+        }
+      } else {
+        const eintrag = useVaultStore.getState().items.find((item) => item.id === id)
+        if (eintrag) {
+          await personalStore.aendern(id, { extra: { ...(eintrag.extra ?? {}), bereich: 'passwoerter' } })
+        }
+      }
+      toast.success(t('common.saved'))
+      setAnsicht('tresor')
+      setFilter('passwoerter')
+      setOrdnerFilter(id)
+    } catch (err) {
+      toast.error(fehlerText(err, t('mss.vault.speichernFehlgeschlagen')))
+    }
+  }
+
   const handleNeueSammlung = async () => {
     const name = await prompt({
       message: t('mss.vault.dashboard.sammlungName'),
@@ -799,7 +842,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
       const id = await activeOrdnerAnlegen(name.trim())
       toast.success(t('common.saved'))
       setAnsicht('tresor')
-      setFilter('alle')
+      setFilter('passwoerter')
       setOrdnerFilter(id)
     } catch (err) {
       toast.error(fehlerText(err, t('mss.vault.speichernFehlgeschlagen')))
@@ -977,13 +1020,48 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
 
   const handleImportEintraege = async (eintraege: ImportierterEintrag[]) => {
     let importiert = 0
+    const vorhandeneOrdner = new Map<string, string>()
+    for (const item of items) {
+      if (item.category === 'ordner' && !item.trashedAt) {
+        vorhandeneOrdner.set(item.service.toLowerCase(), item.id)
+      }
+    }
+
     for (const satz of eintraege) {
+      let zielOrdnerId: string | undefined
+      const rawOrdner = satz.ordnerName?.trim()
+      if (rawOrdner) {
+        const key = rawOrdner.toLowerCase()
+        const bekannt = vorhandeneOrdner.get(key)
+        if (bekannt) {
+          zielOrdnerId = bekannt
+        } else {
+          const neuId = await activeOrdnerAnlegen(rawOrdner)
+          const bereich = satz.category === 'secure_note' ? 'notizen' : 'passwoerter'
+          if (isTeam) {
+            const ordnerItem = useTeamVaultStore.getState().items.find((i) => i.id === neuId)
+            if (ordnerItem) {
+              await teamStore.saveItem({ ...ordnerItem, extra: { ...(ordnerItem.extra ?? {}), bereich } })
+            }
+          } else {
+            const ordnerItem = useVaultStore.getState().items.find((i) => i.id === neuId)
+            if (ordnerItem) {
+              await personalStore.aendern(neuId, { extra: { ...(ordnerItem.extra ?? {}), bereich } })
+            }
+          }
+          vorhandeneOrdner.set(key, neuId)
+          zielOrdnerId = neuId
+        }
+      }
+
       await activeSaveItem({
         service: satz.service,
         username: satz.username,
         password: satz.password,
         url: satz.url,
         notes: satz.notes,
+        totpSecret: satz.totpSecret,
+        ordner: zielOrdnerId,
         category: satz.category ?? 'login',
       })
       importiert++
@@ -1010,6 +1088,120 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
     () => sichtbareEintraege(items).filter((item) => (item.category ?? 'login') === 'login' && item.password),
     [items],
   )
+
+  const sicherheitsAnalyse = useMemo(() => analysierePasswortSicherheit(items), [items])
+  const sicherheitWarnungen = useMemo(
+    () => zaehleSicherheitsRisiken(sicherheitsAnalyse, leckTreffer),
+    [sicherheitsAnalyse, leckTreffer],
+  )
+
+  // Beim Sperren alle Sicherheits-Ergebnisse und Markierungen sofort verwerfen (Memory-Hygiene).
+  useEffect(() => {
+    if (isUnlocked) return
+    checkLaufRef.current += 1
+    setLeckTreffer({})
+    setCheckStatus('idle')
+    setHighlightedItemId(null)
+    setCheckStand({ laeuft: false, geprueft: 0, gesamt: 0, gefunden: 0, abgeschlossen: false })
+  }, [isUnlocked])
+
+  // Automatischer Hintergrund-Sicherheitscheck nach Entsperren (HIBP k-Anonymity, gedrosselt).
+  useEffect(() => {
+    if (!isUnlocked) return
+    const kandidaten = pruefKandidaten.filter((item) => item.password.length >= MIN_LEAK_CHECK_PASSWORD_LENGTH)
+    const lauf = ++checkLaufRef.current
+
+    if (!leakCheckGewaehlt() || !isLeakCheckEnabled()) {
+      setCheckStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'aus')
+      setCheckStand((s) => ({ ...s, laeuft: false }))
+      return
+    }
+    if (kandidaten.length === 0) {
+      setCheckStatus('leer')
+      setCheckStand({ laeuft: false, geprueft: 0, gesamt: 0, gefunden: 0, abgeschlossen: false })
+      return
+    }
+
+    const startTimer = window.setTimeout(() => {
+      if (checkLaufRef.current !== lauf) return
+      setCheckStatus('laeuft')
+      setCheckStand({ laeuft: true, geprueft: 0, gesamt: kandidaten.length, gefunden: 0, abgeschlossen: false })
+
+      let naechster = 0
+      let erledigt = 0
+      let wirklichGeprueft = 0
+      let gefunden = 0
+      const neuTreffer: Record<string, number> = {}
+
+      const arbeiter = async () => {
+        while (checkLaufRef.current === lauf) {
+          const idx = naechster++
+          if (idx >= kandidaten.length) return
+          const item = kandidaten[idx]
+          const res = await checkPasswordLeak(item.password)
+          if (checkLaufRef.current !== lauf) return
+          erledigt += 1
+          if (res.checked) {
+            wirklichGeprueft += 1
+            if (res.isLeaked) {
+              gefunden += 1
+              neuTreffer[item.id] = res.count
+            }
+          }
+          setCheckStand({
+            laeuft: true,
+            geprueft: erledigt,
+            gesamt: kandidaten.length,
+            gefunden,
+            abgeschlossen: false,
+          })
+        }
+      }
+
+      void Promise.all(Array.from({ length: Math.min(2, kandidaten.length) }, arbeiter)).then(() => {
+        if (checkLaufRef.current !== lauf) return
+        if (wirklichGeprueft === 0) {
+          setCheckStatus('offline')
+          setCheckStand((s) => ({ ...s, laeuft: false }))
+          return
+        }
+        setLeckTreffer(neuTreffer)
+        setCheckStatus('fertig')
+        setCheckStand({
+          laeuft: false,
+          geprueft: wirklichGeprueft,
+          gesamt: kandidaten.length,
+          gefunden,
+          abgeschlossen: true,
+        })
+      })
+    }, autoCheckLauf > 0 ? 0 : 1200)
+
+    return () => {
+      window.clearTimeout(startTimer)
+    }
+    // Läuft einmal beim Entsperren und bei explizitem „Erneut prüfen“.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isUnlocked, autoCheckLauf])
+
+  // Markiertes Passwort aus dem Sicherheitscheck automatisch in den sichtbaren Bereich scrollen.
+  useEffect(() => {
+    if (!highlightedItemId || ansicht !== 'tresor' || filter !== 'passwoerter') return
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-vault-item-id="${highlightedItemId}"]`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [highlightedItemId, ansicht, filter])
+
+  const handleSicherheitsEintragOeffnen = (item: VaultItem) => {
+    setAnsicht('tresor')
+    setFilter('passwoerter')
+    setOrdnerFilter(null)
+    setSearchQuery('')
+    setHighlightedItemId(item.id)
+    setCheckOffen(false)
+  }
 
   // QR-Code Scan Ergebnis übernehmen
   const handleQrDetected = (payload: { secret: string; issuer?: string; account?: string }) => {
@@ -1044,6 +1236,29 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
     [items],
   )
 
+  const ordnerNameMap = useMemo(
+    () => new Map(ordnerListe.map((o) => [o.id, o.service])),
+    [ordnerListe],
+  )
+
+  const passwortOrdner = useMemo(
+    () =>
+      ordnerFuerBereich(items, 'passwoerter').map((ordner) => ({
+        id: ordner.id,
+        name: ordner.service,
+        anzahl: ordnerAnzahlFuerBereich(items, ordner.id, 'passwoerter'),
+      })),
+    [items],
+  )
+
+  const passwortOrdnerOptionen = useMemo(
+    () => [
+      { value: '', label: t('mss.vault.allePasswoerterOrdner') },
+      ...passwortOrdner.map((o) => ({ value: o.id, label: o.name })),
+    ],
+    [passwortOrdner, t],
+  )
+
   // Einträge unbekannter Art (von einer neueren App) bleiben unsichtbar.
   const ansichtsItems = useMemo(() => {
     const bekannt = items.filter((item) => istBekannteKategorie(item.category))
@@ -1056,19 +1271,33 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         .sort((a, b) => a.service.localeCompare(b.service))
     }
     const sichtbar = bekannt.filter((item) => !item.trashedAt && !item.archivedAt)
-    // Medien gehören in „Fotos“, lose Dateien in „Dateien“ — in „Tresor → Alle“ bleibt nur Text/Zugang.
-    const ohneMedienInTresor =
-      ansicht === 'tresor' && !ordnerFilter
-        ? sichtbar.filter((item) => !istMedium(item) && (filter !== 'alle' || item.category !== 'datei'))
-        : sichtbar
-    const gefiltert = ohneMedienInTresor.filter((item) => passtZumFilter(item, filter))
+
+    // Strikte Bereichstrennung unter „Tresor“ (Passwörter / Notizen):
+    // Keine Datei-Ordner, keine Bilder, keine Alben, keine Karten.
+    if (ansicht === 'tresor') {
+      const bereichEintraege =
+        filter === 'notizen'
+          ? sichtbar.filter((item) => item.category === 'secure_note')
+          : filter === 'passwoerter'
+            ? sichtbar.filter((item) => (item.category ?? 'login') === 'login' || item.category === 'authenticator')
+            : sichtbar
+                .filter((item) => !istMedium(item) && item.category !== 'datei' && item.category !== 'ordner' && item.category !== 'album')
+                .filter((item) => passtZumFilter(item, filter))
+
+      if (ordnerFilter) {
+        return bereichEintraege
+          .filter((item) => pfadVon(item.ordner, ordnerListe).some((ordner) => ordner.id === ordnerFilter))
+      }
+      // Bitwarden-Verhalten: ohne gewählten Ordner werden alle Passwörter (auch aus Ordnern) gezeigt.
+      return bereichEintraege
+    }
+
+    const gefiltert = sichtbar.filter((item) => passtZumFilter(item, filter))
     if (ordnerFilter) {
       return gefiltert
         .filter((item) => item.id !== ordnerFilter && pfadVon(item.ordner, ordnerListe).some((ordner) => ordner.id === ordnerFilter))
         .sort((a, b) => a.service.localeCompare(b.service))
     }
-    // In der Übersicht der Sammlungen liegen die Inhalte im Ordner; die Liste
-    // zeigt die oberste Ebene, sonst stünde alles doppelt.
     return gefiltert.filter((item) => !item.ordner)
   }, [items, ansicht, filter, ordnerFilter, ordnerListe])
 
@@ -1105,21 +1334,24 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
       .slice(0, 5)
   }, [searchedItems, ansicht])
 
-  // 3. Alle anderen Einträge
+  // 3. Alle anderen Einträge (nach gewählter Sortierung)
   const otherItems = useMemo(() => {
     if (ansicht !== 'tresor') return searchedItems
     const favoriteIds = new Set(favoriteItems.map((i) => i.id))
     const recentIds = new Set(recentItems.map((i) => i.id))
-    return searchedItems
-      .filter((item) => !favoriteIds.has(item.id) && !recentIds.has(item.id))
-      .sort((a, b) => a.service.localeCompare(b.service))
-  }, [searchedItems, favoriteItems, recentItems, ansicht])
+    return sortiereEintraege(
+      searchedItems.filter((item) => !favoriteIds.has(item.id) && !recentIds.has(item.id)),
+      sortierung,
+    )
+  }, [searchedItems, favoriteItems, recentItems, ansicht, sortierung])
 
   const ansichtsTitel =
     ansicht === 'uebersicht'
       ? t('mss.vault.dashboard.uebersicht')
       : ansicht === 'tresor'
-        ? t('mss.vault.ansicht.tresor')
+        ? filter === 'notizen'
+          ? t('mss.vault.dashboard.filterNotizen')
+          : t('mss.vault.ansicht.tresor')
         : ansicht === 'fotos'
           ? t('mss.vault.ansicht.fotos')
           : ansicht === 'dateien'
@@ -1188,32 +1420,47 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
   }
 
   // ── HILFSKOMPONENTE: ZEILE IN LISTE / TABELLE ──
-  const renderItemRow = (item: VaultItem) => (
-    <VaultItemRow
-      key={item.id}
-      item={item}
-      ansicht={ansicht}
-      isRevealed={revealedPasswordId === item.id}
-      totpCode={totpCodes[item.id]}
-      totpRemaining={totpRemaining}
-      copiedIdField={copiedIdField}
-      onCopy={handleCopy}
-      onToggleRevealPassword={handleToggleRevealPassword}
-      onRestore={handleRestoreItem}
-      onDelete={handleDeleteItem}
-      onArchive={handleArchiv}
-      onToggleFavorite={activeToggleFavorite}
-      onOpen={ansicht === 'tresor' ? handleDashboardEintrag : undefined}
-      onEdit={(target) => {
-        if (target.category === 'secure_note') {
-          setNotizBearbeitet(target)
-          setNotizDialogOffen(true)
-        } else {
-          openEditEntryModal(target)
-        }
-      }}
-    />
-  )
+  const renderItemRow = (item: VaultItem) => {
+    const sicherheitsHinweis: 'leck' | 'schwach' | 'mehrfach' | undefined =
+      (leckTreffer[item.id] ?? 0) > 0
+        ? 'leck'
+        : sicherheitsAnalyse.schwachIds.has(item.id)
+          ? 'schwach'
+          : sicherheitsAnalyse.mehrfachIds.has(item.id)
+            ? 'mehrfach'
+            : undefined
+
+    return (
+      <VaultItemRow
+        key={item.id}
+        item={item}
+        ansicht={ansicht}
+        isRevealed={revealedPasswordId === item.id}
+        totpCode={totpCodes[item.id]}
+        totpRemaining={totpRemaining}
+        copiedIdField={copiedIdField}
+        onCopy={handleCopy}
+        onToggleRevealPassword={handleToggleRevealPassword}
+        onRestore={handleRestoreItem}
+        onDelete={handleDeleteItem}
+        onArchive={handleArchiv}
+        onToggleFavorite={activeToggleFavorite}
+        onOpen={ansicht === 'tresor' ? handleDashboardEintrag : undefined}
+        ordnerName={ansicht === 'tresor' && !ordnerFilter && item.ordner ? ordnerNameMap.get(item.ordner) : undefined}
+        isHighlighted={highlightedItemId === item.id}
+        onClearHighlight={() => setHighlightedItemId(null)}
+        sicherheitsHinweis={ansicht === 'tresor' && filter === 'passwoerter' ? sicherheitsHinweis : undefined}
+        onEdit={(target) => {
+          if (target.category === 'secure_note') {
+            setNotizBearbeitet(target)
+            setNotizDialogOffen(true)
+          } else {
+            openEditEntryModal(target)
+          }
+        }}
+      />
+    )
+  }
 
   // ── 3. HAUPTANSICHT ──
   return (
@@ -1222,7 +1469,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         ansicht={ansicht}
         onAnsicht={(naechste) => {
           setAnsicht(naechste)
-          if (naechste === 'tresor') setFilter('alle')
+          if (naechste === 'tresor') setFilter('passwoerter')
           if (naechste !== 'tresor') setOrdnerFilter(null)
         }}
         anzahlImPapierkorb={anzahlImPapierkorb}
@@ -1232,16 +1479,22 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         tresorName={isTeam && team?.name ? team.name : 'MSM'}
         notizenAktiv={ansicht === 'tresor' && filter === 'notizen'}
         zaehler={sidebarZaehler}
+        passwortOrdner={passwortOrdner}
+        aktiverOrdnerId={ordnerFilter}
+        onOrdnerWaehlen={(id) => {
+          setAnsicht('tresor')
+          setFilter('passwoerter')
+          setOrdnerFilter(id)
+        }}
+        onNeuerPasswortOrdner={() => void handleNeuerPasswortOrdner()}
+        sicherheitWarnungen={sicherheitWarnungen}
         onNotizen={() => {
           setAnsicht('tresor')
           setFilter('notizen')
           setOrdnerFilter(null)
         }}
         onPasswortGenerieren={() => setGeneratorOffen(true)}
-        onSicherheitscheck={() => {
-          setCheckStand((stand) => ({ ...stand, laeuft: true }))
-          setCheckOffen(true)
-        }}
+        onSicherheitscheck={() => setCheckOffen(true)}
         onImportExport={() => setImportExportOffen(true)}
         onHinweisVerwalten={
           !isTeam
@@ -1269,7 +1522,11 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
         filterLabels={filterLabels}
         ordnerFilter={ordnerFilter}
         ordnerFilterName={ordnerFilterName}
+        ordnerOptionen={passwortOrdnerOptionen}
+        onOrdnerFilterChange={setOrdnerFilter}
         onClearOrdnerFilter={() => setOrdnerFilter(null)}
+        sortierung={sortierung}
+        onSortierungChange={setSortierung}
         searchQuery={searchQuery}
         onSearchQueryChange={setSearchQuery}
         onNewEntry={() => {
@@ -1325,7 +1582,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           }}
           onSammlung={(id) => {
             setAnsicht('tresor')
-            setFilter('alle')
+            setFilter('passwoerter')
             setOrdnerFilter(id)
           }}
           onSammlungUmbenennen={(sammlung) => void handleSammlungUmbenennen(sammlung)}
@@ -1350,7 +1607,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           onNeueSammlung={() => void handleNeueSammlung()}
           onAlleEintraege={() => {
             setAnsicht('tresor')
-            setFilter('alle')
+            setFilter('passwoerter')
             setOrdnerFilter(null)
           }}
           onAlleFotos={() => {
@@ -1458,11 +1715,11 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
             {/* FAVORITEN */}
             {favoriteItems.length > 0 && (
               <div className="space-y-1.5">
-                <div className="flex items-center gap-1 text-label-sm font-semibold text-status-warning">
+                <div className="flex items-center gap-1 px-1 text-label-sm font-semibold text-status-warning">
                   <Star className="h-3 w-3 fill-current" />
                   <span>{t('mss.vault.favoriten')}</span>
                 </div>
-                <div className="grid grid-cols-1 gap-1.5">
+                <div className="divide-y divide-outline-variant/15 overflow-hidden rounded-2xl border border-outline-variant/20 bg-surface-container/80 shadow-sm">
                   {favoriteItems.map(renderItemRow)}
                 </div>
               </div>
@@ -1471,11 +1728,11 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
             {/* ZULETZT VERWENDET */}
             {recentItems.length > 0 && (
               <div className="space-y-1.5">
-                <div className="flex items-center gap-1 text-label-sm font-semibold text-primary">
+                <div className="flex items-center gap-1 px-1 text-label-sm font-semibold text-primary">
                   <Clock className="h-3 w-3" />
                   <span>{t('mss.vault.zuletztVerwendet')}</span>
                 </div>
-                <div className="grid grid-cols-1 gap-1.5">
+                <div className="divide-y divide-outline-variant/15 overflow-hidden rounded-2xl border border-outline-variant/20 bg-surface-container/80 shadow-sm">
                   {recentItems.map(renderItemRow)}
                 </div>
               </div>
@@ -1484,10 +1741,10 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
             {/* ALLE ZUGÄNGE */}
             {otherItems.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-label-sm font-semibold text-on-surface-variant">
+                <div className="px-1 text-label-sm font-semibold text-on-surface-variant">
                   {t('common.all')}
                 </div>
-                <div className="grid grid-cols-1 gap-1.5">
+                <div className="divide-y divide-outline-variant/15 overflow-hidden rounded-2xl border border-outline-variant/20 bg-surface-container/80 shadow-sm">
                   {otherItems.map(renderItemRow)}
                 </div>
               </div>
@@ -1502,11 +1759,12 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
           ansicht={ansicht}
           onAnsicht={(naechste) => {
             setAnsicht(naechste)
-            if (naechste === 'tresor') setFilter('alle')
+            if (naechste === 'tresor') setFilter('passwoerter')
             if (naechste !== 'tresor') setOrdnerFilter(null)
           }}
           anzahlImPapierkorb={anzahlImPapierkorb}
           notizenAktiv={ansicht === 'tresor' && filter === 'notizen'}
+          sicherheitWarnungen={sicherheitWarnungen}
           onNotizen={() => {
             setAnsicht('tresor')
             setFilter('notizen')
@@ -1518,10 +1776,7 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
               : undefined
           }
           onPasswortGenerieren={() => setGeneratorOffen(true)}
-          onSicherheitscheck={() => {
-            setCheckStand((stand) => ({ ...stand, laeuft: true }))
-            setCheckOffen(true)
-          }}
+          onSicherheitscheck={() => setCheckOffen(true)}
           onImportExport={() => setImportExportOffen(true)}
           onHinweisVerwalten={
             !isTeam
@@ -1624,19 +1879,15 @@ export function VaultView({ mode = 'personal', team }: VaultViewProps = {}) {
       <SicherheitscheckDialog
         offen={checkOffen}
         eintraege={pruefKandidaten}
-        onSchliessen={() => {
-          setCheckOffen(false)
-          setCheckStand((stand) => ({ ...stand, laeuft: false }))
-        }}
-        onFertig={(ergebnis) =>
-          setCheckStand({
-            laeuft: false,
-            geprueft: ergebnis.geprueft,
-            gesamt: pruefKandidaten.length,
-            gefunden: ergebnis.gefunden,
-            abgeschlossen: true,
-          })
-        }
+        leckTreffer={leckTreffer}
+        analyse={sicherheitsAnalyse}
+        checkLaeuft={checkStand.laeuft}
+        checkGeprueft={checkStand.geprueft}
+        checkGesamt={checkStand.gesamt}
+        checkStatus={checkStatus}
+        onErneutPruefen={() => setAutoCheckLauf((n) => n + 1)}
+        onEintragWaehlen={handleSicherheitsEintragOeffnen}
+        onSchliessen={() => setCheckOffen(false)}
       />
 
       <TresorNotizDialog

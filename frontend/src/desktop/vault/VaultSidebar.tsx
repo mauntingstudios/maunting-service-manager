@@ -1,12 +1,15 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  Activity,
   Archive,
   ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
   CreditCard,
   FileText,
+  Folder,
   FolderLock,
+  FolderPlus,
   Images,
   KeyRound,
   LayoutGrid,
@@ -28,6 +31,12 @@ export interface VaultSidebarZaehler {
   archiv?: number
 }
 
+export interface VaultSidebarOrdner {
+  id: string
+  name: string
+  anzahl: number
+}
+
 export interface VaultSidebarProps {
   ansicht: VaultAnsicht
   onAnsicht: (ansicht: VaultAnsicht) => void
@@ -38,6 +47,11 @@ export interface VaultSidebarProps {
   tresorName?: string
   notizenAktiv?: boolean
   zaehler?: VaultSidebarZaehler
+  passwortOrdner?: VaultSidebarOrdner[]
+  aktiverOrdnerId?: string | null
+  onOrdnerWaehlen?: (id: string | null) => void
+  onNeuerPasswortOrdner?: () => void
+  sicherheitWarnungen?: number
   onNotizen?: () => void
   onPasswortGenerieren?: () => void
   onSicherheitscheck?: () => void
@@ -58,6 +72,11 @@ export function VaultSidebar({
   tresorName = 'MSM',
   notizenAktiv = false,
   zaehler,
+  passwortOrdner = [],
+  aktiverOrdnerId = null,
+  onOrdnerWaehlen,
+  onNeuerPasswortOrdner,
+  sicherheitWarnungen = 0,
   onNotizen,
   onPasswortGenerieren,
   onSicherheitscheck,
@@ -65,6 +84,7 @@ export function VaultSidebar({
   onHinweisVerwalten,
 }: VaultSidebarProps) {
   const { t } = useTranslation()
+  const [ordnerOffen, setOrdnerOffen] = useState(true)
 
   const eintrag = (id: VaultAnsicht, labelKey: string, icon: ReactNode, badge?: number, ueberschreibeAktiv?: boolean) => {
     const aktiv = ueberschreibeAktiv !== undefined ? ueberschreibeAktiv : ansicht === id
@@ -93,7 +113,7 @@ export function VaultSidebar({
     )
   }
 
-  const werkzeugEintrag = (schluessel: string, label: string, icon: ReactNode, onClick?: () => void) => {
+  const werkzeugEintrag = (schluessel: string, label: string, icon: ReactNode, onClick?: () => void, badge?: number) => {
     if (!onClick) return null
     return (
       <button
@@ -104,6 +124,11 @@ export function VaultSidebar({
       >
         <span className="text-on-surface-variant/80">{icon}</span>
         <span className="min-w-0 flex-1 truncate">{label}</span>
+        {typeof badge === 'number' && badge > 0 ? (
+          <span className="shrink-0 rounded-full border border-status-warning/40 bg-status-warning/15 px-1.5 py-0.5 text-label-sm font-semibold text-status-warning">
+            {badge}
+          </span>
+        ) : null}
       </button>
     )
   }
@@ -182,6 +207,72 @@ export function VaultSidebar({
           </>,
         )}
 
+        {(onOrdnerWaehlen || onNeuerPasswortOrdner) && (
+          <div className="space-y-1 px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-1 px-1">
+              <button
+                type="button"
+                onClick={() => setOrdnerOffen((v) => !v)}
+                aria-expanded={ordnerOffen}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-lg px-1 py-0.5 text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-on-surface-variant/70 hover:text-on-surface"
+              >
+                {ordnerOffen ? (
+                  <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">{t('mss.vault.dateien.ordner')}</span>
+              </button>
+              {onNeuerPasswortOrdner && (
+                <button
+                  type="button"
+                  onClick={onNeuerPasswortOrdner}
+                  aria-label={t('mss.vault.dashboard.sammlungAnlegen')}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-on-surface-variant/70 transition-colors hover:bg-surface-container/70 hover:text-on-surface"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {ordnerOffen && onOrdnerWaehlen && (
+              <div className="space-y-0.5">
+                {passwortOrdner.length === 0 ? (
+                  <p className="px-2 py-1 text-[0.7rem] text-on-surface-variant/60">
+                    {t('mss.vault.keinePasswortOrdner')}
+                  </p>
+                ) : (
+                  passwortOrdner.map((ordner) => {
+                    const istAktiv = ansicht === 'tresor' && !notizenAktiv && aktiverOrdnerId === ordner.id
+                    return (
+                      <button
+                        key={ordner.id}
+                        type="button"
+                        onClick={() => onOrdnerWaehlen(istAktiv ? null : ordner.id)}
+                        className={`flex w-full items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                          istAktiv
+                            ? 'border-primary/30 bg-primary/15 text-on-surface font-medium'
+                            : 'border-transparent text-on-surface-variant hover:bg-surface-container/70 hover:text-on-surface'
+                        }`}
+                      >
+                        <Folder
+                          className={`h-3.5 w-3.5 shrink-0 ${istAktiv ? 'text-primary' : 'text-on-surface-variant/70'}`}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate">{ordner.name}</span>
+                        {ordner.anzahl > 0 && (
+                          <span className="shrink-0 text-label-sm text-on-surface-variant/70">
+                            {ordner.anzahl}
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {gruppe(
           t('mss.vault.dashboard.gruppeVerwaltung'),
           <>
@@ -205,12 +296,7 @@ export function VaultSidebar({
                 t('mss.vault.dashboard.sicherheitscheck'),
                 <ShieldCheck className={SYMBOL} />,
                 onSicherheitscheck,
-              )}
-              {werkzeugEintrag(
-                'datenleck',
-                t('mss.vault.dashboard.datenleckMonitor'),
-                <Activity className={SYMBOL} />,
-                onSicherheitscheck,
+                sicherheitWarnungen,
               )}
               {werkzeugEintrag(
                 'importExport',

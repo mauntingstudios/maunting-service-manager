@@ -24,6 +24,7 @@ export interface TresorUntereLeisteProps {
   onAnsicht: (ansicht: VaultAnsicht) => void
   anzahlImPapierkorb: number
   notizenAktiv?: boolean
+  sicherheitWarnungen?: number
   onNotizen?: () => void
   onWallet?: () => void
   onPasswortGenerieren?: () => void
@@ -41,6 +42,7 @@ export function TresorUntereLeiste({
   onAnsicht,
   anzahlImPapierkorb,
   notizenAktiv = false,
+  sicherheitWarnungen = 0,
   onNotizen,
   onWallet,
   onPasswortGenerieren,
@@ -113,11 +115,19 @@ export function TresorUntereLeiste({
             role="tab"
             aria-selected={mehrAktiv}
             onClick={() => setMehrOffen(true)}
-            className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[0.65rem] font-medium transition-colors ${
+            className={`relative flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[0.65rem] font-medium transition-colors ${
               mehrAktiv ? 'text-primary' : 'text-on-surface-variant'
             }`}
           >
-            <MoreHorizontal className={SYMBOL} aria-hidden="true" />
+            <span className="relative">
+              <MoreHorizontal className={SYMBOL} aria-hidden="true" />
+              {sicherheitWarnungen > 0 && (
+                <span
+                  className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-status-warning"
+                  aria-hidden="true"
+                />
+              )}
+            </span>
             <span>{t('mss.vault.dashboard.mehr')}</span>
           </button>
         </div>
@@ -185,7 +195,11 @@ export function TresorUntereLeiste({
         {onSicherheitscheck && (
           <Blatteintrag
             icon={<ShieldCheck className={SYMBOL} />}
-            label={t('mss.vault.dashboard.sicherheitscheck')}
+            label={
+              sicherheitWarnungen > 0
+                ? `${t('mss.vault.dashboard.sicherheitscheck')} (${sicherheitWarnungen})`
+                : t('mss.vault.dashboard.sicherheitscheck')
+            }
             onClick={() => {
               setMehrOffen(false)
               onSicherheitscheck()
