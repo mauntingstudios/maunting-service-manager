@@ -66,6 +66,7 @@ from services.ai_tools.panel_overview_tools import (
 )
 from services.ai_tools.audit_tools import DEFINITIONEN as _AUDIT_DEFINITIONEN
 from services.ai_tools.pass_tools import DEFINITIONEN as _PASS_DEFINITIONEN
+from services.ai_tools.plan_tools import DEFINITIONEN as _PLAN_DEFINITIONEN
 from services.ai_tools.shop_tools import DEFINITIONEN as _SHOP_DEFINITIONEN
 from services.ai_tools.system_tools import (
     ASK_DEFINITIONEN as _ASK_DEFINITIONEN,
@@ -340,6 +341,7 @@ def provider_tool_definitions() -> list[dict]:
 
     built = [
         *_TOOL_DISCOVERY_DEFINITIONEN,
+        *_PLAN_DEFINITIONEN,
         *_global_tool_definitions(),
         *_OPS_DEFINITIONEN,
         *_FILE_DEFINITIONEN,

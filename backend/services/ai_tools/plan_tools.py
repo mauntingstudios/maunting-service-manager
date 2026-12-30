@@ -253,6 +253,8 @@ _UPDATE_PLAN_SCHEMA: dict[str, Any] = {
     },
 }
 
+DEFINITIONEN = [_UPDATE_PLAN_SCHEMA]
+
 werkzeug(
     _UPDATE_PLAN_SCHEMA,
     art="global_read",
