@@ -1068,6 +1068,14 @@ def prepare_team_vault_rotation(
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="Dieser Tresor wurde zurückgesetzt.") from exc
     except vault_service.VaultBucketAccessDenied as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    passkey_service.rotations_quittung_ausstellen(
+        db,
+        user,
+        scope=f"team:{team.id}",
+        pending_bucket_id=payload.bucket_id,
+        otp_code=payload.otp_code,
+        passkey=payload.passkey.model_dump() if payload.passkey else None,
+    )
     audit_service.record_privileged_action(
         db,
         user_id=user.id,
@@ -1088,8 +1096,31 @@ def commit_team_vault_rotation(
 ) -> dict[str, str]:
     team, _ = _team_vault_team_und_mitglied(db, team_id, user)
     _assert_team_vault_owner(db, team, user)
-    _team_rotationsnachweis(db, user, payload)
+    passkey_dict = payload.passkey.model_dump() if payload.passkey else None
+    pending_bucket = (
+        team.vault_pending_bucket_id
+        if team.vault_rotation_state == "prepared"
+        else None
+    )
+    fehlt = passkey_service.frischer_nachweis_fehlt(
+        db,
+        user,
+        password=payload.password,
+        otp_code=payload.otp_code,
+        passkey=passkey_dict,
+        zweck="vault_rotation",
+    )
+    if fehlt and not passkey_service.rotations_quittung_einloesen(
+        db,
+        user,
+        scope=f"team:{team.id}",
+        pending_bucket_id=pending_bucket,
+        otp_code=payload.otp_code,
+        passkey=passkey_dict,
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=fehlt)
     vault_service.rotation_commit_team(db, team)
+    passkey_service.rotations_quittung_loeschen(db, user.id, scope=f"team:{team.id}")
     audit_service.record_privileged_action(
         db,
         user_id=user.id,
@@ -1110,6 +1141,7 @@ def abort_team_vault_rotation(
     team, _ = _team_vault_team_und_mitglied(db, team_id, user)
     _assert_team_vault_owner(db, team, user)
     vault_service.rotation_abbrechen_team(db, team)
+    passkey_service.rotations_quittung_loeschen(db, user.id, scope=f"team:{team.id}")
     audit_service.record_privileged_action(
         db,
         user_id=user.id,

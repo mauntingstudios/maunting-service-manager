@@ -30,7 +30,7 @@ import binascii
 import hashlib
 import json
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -38,10 +38,12 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from cryptography.hazmat.primitives.serialization import load_der_public_key
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import TAURI_ORIGINS, get_cors_origins, settings
 from models import BackupCode, LoginChallenge, User, UserPasskey
+from models.login_challenge import hash_challenge_token
 from services import login_challenge_service
 
 
@@ -462,6 +464,132 @@ def anmelde_reihenfolge(user: User) -> list[str]:
         methoden.remove(zuletzt)
         methoden.insert(0, zuletzt)
     return methoden
+
+
+# ── Einmal-Quittung fuer Zwei-Phasen-Rotationen mit 2FA ──────────────────
+#
+# `prepare` und `commit` pruefen beide einen frischen Kontonachweis. Ein
+# Passkey-Nachweis ist jedoch Einmal-Material (Challenge verbraucht, Zaehler
+# gestiegen), und ein TOTP-Code kann waehrend Backup + Neuverschluesselung
+# ablaufen. Nach erfolgreichem `prepare` hinterlegt der Server deshalb eine
+# kurzlebige, an Konto, Scope, `pending_bucket_id` und den Hash genau dieses
+# 2FA-Nachweises gebundene Einmal-Quittung. Ein leeres `commit` ({}) ohne
+# Nachweis wird weiter mit 403 abgelehnt; `rollback` nutzt sie nie.
+
+_ZWECK_ROTATIONS_QUITTUNG = "vault_rotation_receipt"
+_ROTATIONS_QUITTUNG_TTL = timedelta(minutes=10)
+
+
+def _rotations_quittung_hash(
+    user_id: int,
+    scope: str,
+    pending_bucket_id: str,
+    *,
+    otp_code: str | None,
+    passkey: dict | None,
+) -> str | None:
+    if passkey is not None:
+        material = json.dumps(passkey, sort_keys=True, separators=(",", ":"))
+        art = "passkey"
+    elif otp_code:
+        material = otp_code.strip()
+        art = "totp"
+    else:
+        return None
+    roh = f"{_ZWECK_ROTATIONS_QUITTUNG}:{user_id}:{scope}:{pending_bucket_id.lower()}:{art}:{material}"
+    return hash_challenge_token(roh)
+
+
+def rotations_quittung_loeschen(db: Session, user_id: int, *, scope: str) -> None:
+    """Verwirft alle offenen Rotations-Quittungen fuer Konto und Scope."""
+    alle = (
+        db.query(LoginChallenge)
+        .filter(
+            LoginChallenge.user_id == user_id,
+            LoginChallenge.purpose == _ZWECK_ROTATIONS_QUITTUNG,
+            LoginChallenge.consumed_at.is_(None),
+        )
+        .all()
+    )
+    geaendert = False
+    for zeile in alle:
+        try:
+            if json.loads(zeile.payload_json or "{}").get("scope") == scope:
+                db.delete(zeile)
+                geaendert = True
+        except Exception:
+            db.delete(zeile)
+            geaendert = True
+    if geaendert:
+        db.commit()
+
+
+def rotations_quittung_ausstellen(
+    db: Session,
+    user: User,
+    *,
+    scope: str,
+    pending_bucket_id: str,
+    otp_code: str | None,
+    passkey: dict | None,
+) -> None:
+    """Hinterlegt nach erfolgreichem prepare-2FA-Nachweis eine Einmal-Quittung."""
+    if not user.two_factor_enabled:
+        return
+    digest = _rotations_quittung_hash(
+        user.id, scope, pending_bucket_id, otp_code=otp_code, passkey=passkey
+    )
+    if digest is None:
+        return
+    rotations_quittung_loeschen(db, user.id, scope=scope)
+    jetzt = _jetzt()
+    db.add(
+        LoginChallenge(
+            token_hash=digest,
+            purpose=_ZWECK_ROTATIONS_QUITTUNG,
+            user_id=user.id,
+            payload_json=json.dumps({"scope": scope}),
+            expires_at=jetzt + _ROTATIONS_QUITTUNG_TTL,
+            created_at=jetzt,
+        )
+    )
+    db.commit()
+
+
+def rotations_quittung_einloesen(
+    db: Session,
+    user: User,
+    *,
+    scope: str,
+    pending_bucket_id: str | None,
+    otp_code: str | None,
+    passkey: dict | None,
+) -> bool:
+    """Loest eine passende, noch offene Einmal-Quittung genau einmal ein."""
+    if not pending_bucket_id or not user.two_factor_enabled:
+        return False
+    digest = _rotations_quittung_hash(
+        user.id, scope, pending_bucket_id, otp_code=otp_code, passkey=passkey
+    )
+    if digest is None:
+        return False
+    jetzt = _jetzt()
+    zeile = db.scalar(
+        select(LoginChallenge)
+        .where(
+            LoginChallenge.token_hash == digest,
+            LoginChallenge.purpose == _ZWECK_ROTATIONS_QUITTUNG,
+            LoginChallenge.user_id == user.id,
+            LoginChallenge.consumed_at.is_(None),
+            LoginChallenge.expires_at > jetzt,
+        )
+        .with_for_update()
+    )
+    if zeile is None:
+        return False
+    zeile.consumed_at = jetzt
+    db.commit()
+    return True
 
 
 def frischer_nachweis_fehlt(

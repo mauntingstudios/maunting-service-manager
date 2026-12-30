@@ -923,3 +923,125 @@ def test_bereinige_faellige_rotationen_rechecks_committed_state_and_skips_locked
 
     assert vault_service.bereinige_faellige_rotationen(db) == 0
     assert db.query(VaultEntry).filter(VaultEntry.bucket_id == neu).count() == 1
+
+
+def test_private_rotation_2fa_einmal_quittung_fuer_commit(db, client, owner_user, owner_cookies, monkeypatch):
+    """Einmal-Nachweis (z. B. Passkey/TOTP) aus prepare erlaubt genau einen passenden commit."""
+    from services import passkey_service
+
+    owner_user.two_factor_enabled = True
+    owner_user.two_factor_secret_encrypted = "dummy"
+    db.commit()
+
+    # prepare prueft den Nachweis einmal erfolgreich; danach ist er verbraucht (simuliert Passkey/abgelaufenes TOTP).
+    aufrufe = {"n": 0}
+
+    def _nachweis(_db, _user, *, password, otp_code, passkey, zweck):
+        aufrufe["n"] += 1
+        if aufrufe["n"] == 1 and otp_code == "123456":
+            return None
+        return "Bitte den aktuellen 2FA-Code eingeben."
+
+    monkeypatch.setattr(passkey_service, "frischer_nachweis_fehlt", _nachweis)
+
+    h = _headers(owner_cookies)
+    alt, neu = _bucket(), _bucket()
+    _privat_einrichten(client, owner_cookies, alt)
+
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu, "salt": "bmV1c2FsdDEyMzQ1Njc4OTA=", "kdf_version": 2, "otp_code": "123456"},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+
+    # Leeres commit oder anderer Code bleiben gesperrt.
+    assert client.post(
+        "/api/vault/rotation/commit", json={}, cookies=owner_cookies, headers=h
+    ).status_code == 403
+    assert client.post(
+        "/api/vault/rotation/commit", json={"otp_code": "654321"}, cookies=owner_cookies, headers=h
+    ).status_code == 403
+
+    # Derselbe Nachweis aus prepare loest die Einmal-Quittung ein.
+    assert client.post(
+        "/api/vault/rotation/commit", json={"otp_code": "123456"}, cookies=owner_cookies, headers=h
+    ).status_code == 200
+    assert client.get("/api/vault/salt", cookies=owner_cookies).json()["bucket_id"] == neu
+
+    # Rollback darf die Quittung nie wiederverwenden.
+    assert client.post(
+        "/api/vault/rotation/rollback", json={"otp_code": "123456"}, cookies=owner_cookies, headers=h
+    ).status_code == 403
+
+
+def test_private_rotation_abort_loescht_2fa_quittung(db, client, owner_user, owner_cookies, monkeypatch):
+    from models import LoginChallenge
+    from services import passkey_service
+
+    owner_user.two_factor_enabled = True
+    owner_user.two_factor_secret_encrypted = "dummy"
+    db.commit()
+
+    monkeypatch.setattr(
+        passkey_service,
+        "frischer_nachweis_fehlt",
+        lambda _db, _user, *, password, otp_code, passkey, zweck: None if otp_code == "112233" else "2FA fehlt",
+    )
+
+    h = _headers(owner_cookies)
+    alt, neu = _bucket(), _bucket()
+    _privat_einrichten(client, owner_cookies, alt)
+
+    assert client.post(
+        "/api/vault/rotation/prepare",
+        json={"bucket_id": neu, "salt": "bmV1c2FsdDEyMzQ1Njc4OTA=", "kdf_version": 2, "otp_code": "112233"},
+        cookies=owner_cookies, headers=h,
+    ).status_code == 200
+    assert db.query(LoginChallenge).filter(LoginChallenge.purpose == "vault_rotation_receipt").count() == 1
+
+    assert client.post("/api/vault/rotation/abort", cookies=owner_cookies, headers=h).status_code == 200
+    assert db.query(LoginChallenge).filter(LoginChallenge.purpose == "vault_rotation_receipt").count() == 0
+
+
+def test_team_rotation_2fa_einmal_quittung_fuer_commit(db, client, owner_user, owner_cookies, regular_user, monkeypatch):
+    from services import passkey_service
+
+    owner_user.two_factor_enabled = True
+    owner_user.two_factor_secret_encrypted = "dummy"
+    db.commit()
+
+    team = _team_mit_tresor(db, owner_user, regular_user)
+    alt, neu = _bucket(), _bucket()
+    o_h = _headers(owner_cookies)
+    assert client.post(
+        f"/api/teams/{team.id}/vault/setup",
+        json={"bucket_id": alt},
+        cookies=owner_cookies, headers=o_h,
+    ).status_code == 200
+
+    aufrufe = {"n": 0}
+
+    def _nachweis(_db, _user, *, password, otp_code, passkey, zweck):
+        aufrufe["n"] += 1
+        if aufrufe["n"] == 1 and otp_code == "223344":
+            return None
+        return "Bitte den aktuellen 2FA-Code eingeben."
+
+    monkeypatch.setattr(passkey_service, "frischer_nachweis_fehlt", _nachweis)
+
+    assert client.post(
+        f"/api/teams/{team.id}/vault/rotation/prepare",
+        json={"bucket_id": neu, "otp_code": "223344"},
+        cookies=owner_cookies, headers=o_h,
+    ).status_code == 200
+    assert client.post(
+        f"/api/teams/{team.id}/vault/rotation/commit",
+        json={},
+        cookies=owner_cookies, headers=o_h,
+    ).status_code == 403
+    assert client.post(
+        f"/api/teams/{team.id}/vault/rotation/commit",
+        json={"otp_code": "223344"},
+        cookies=owner_cookies, headers=o_h,
+    ).status_code == 200
+

@@ -354,6 +354,14 @@ def rotation_prepare(
         payload.salt,
         payload.kdf_version,
     )
+    passkey_service.rotations_quittung_ausstellen(
+        db,
+        current_user,
+        scope="privat",
+        pending_bucket_id=payload.bucket_id,
+        otp_code=payload.otp_code,
+        passkey=payload.passkey.model_dump() if payload.passkey else None,
+    )
     audit_service.record_privileged_action(
         db,
         user_id=current_user.id,
@@ -373,8 +381,28 @@ def rotation_commit(
     konto: vault_service.TresorKonto = Depends(_tresor_konto),
     __=Depends(verify_csrf),
 ) -> dict[str, str]:
-    _rotationsnachweis(db, current_user, payload)
+    passkey_dict = payload.passkey.model_dump() if payload.passkey else None
+    setting = vault_service.einstellung(db, konto)
+    pending_bucket = setting.pending_bucket_id if setting and setting.rotation_state == "prepared" else None
+    fehlt = passkey_service.frischer_nachweis_fehlt(
+        db,
+        current_user,
+        password=payload.password,
+        otp_code=payload.otp_code,
+        passkey=passkey_dict,
+        zweck="vault_rotation",
+    )
+    if fehlt and not passkey_service.rotations_quittung_einloesen(
+        db,
+        current_user,
+        scope="privat",
+        pending_bucket_id=pending_bucket,
+        otp_code=payload.otp_code,
+        passkey=passkey_dict,
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=fehlt)
     vault_service.rotation_commit_privat(db, konto)
+    passkey_service.rotations_quittung_loeschen(db, current_user.id, scope="privat")
     audit_service.record_privileged_action(
         db,
         user_id=current_user.id,
@@ -394,6 +422,7 @@ def rotation_abort(
     __=Depends(verify_csrf),
 ) -> dict[str, str]:
     vault_service.rotation_abbrechen_privat(db, konto)
+    passkey_service.rotations_quittung_loeschen(db, current_user.id, scope="privat")
     audit_service.record_privileged_action(
         db,
         user_id=current_user.id,
