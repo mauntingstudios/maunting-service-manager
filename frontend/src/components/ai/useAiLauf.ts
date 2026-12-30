@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { normalizeAgentPlanSteps } from '@maunting/ui'
 
 import {
   AI_RUHENDE_LAUFZUSTAENDE,
@@ -139,6 +140,17 @@ export function useAiLauf({
    */
   const [laufendeWerkzeuge, setLaufendeWerkzeuge] = useState<AiToolPlanAufruf[]>([])
   const [planSchritte, setPlanSchritte] = useState<AiPlanStep[]>([])
+  const prevConversationIdRef = useRef<string | null | undefined>(conversationId)
+
+  useEffect(() => {
+    const prev = prevConversationIdRef.current
+    prevConversationIdRef.current = conversationId
+    // Beim Wechsel von einem bestehenden Chat zu einem anderen (oder zu einem neuen Chat)
+    // den vorherigen Plan leeren. Nicht beim ersten Draft-Resolve (null -> newId) mitten im Stream.
+    if (prev && prev !== conversationId) {
+      setPlanSchritte([])
+    }
+  }, [conversationId])
   // Der Lauf, der gerade noch etwas vorhat. Er überlebt diese Komponente —
   // wir merken ihn uns nur, um uns wieder anhängen zu können.
   const [runId, setRunId] = useState<string | null>(null)
@@ -356,14 +368,14 @@ export function useAiLauf({
           offeneOptimistische = false
         }
         data.proposals.forEach(merkeVorschlag)
-        setPlanSchritte(Array.isArray(data.plan) ? data.plan : [])
+        setPlanSchritte(normalizeAgentPlanSteps(data.plan))
         if (conversationId) {
           useAiGenerationStore.getState().startGeneration(conversationId, data.run_id)
         }
         return
       }
       if (name === 'plan') {
-        setPlanSchritte(Array.isArray(data.steps) ? data.steps : [])
+        setPlanSchritte(normalizeAgentPlanSteps(data.steps))
         return
       }
       if (name === 'run') {

@@ -31,7 +31,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { listen } from '@tauri-apps/api/event'
 import { MapPin, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { voiceStateTones } from '@maunting/ui'
+import { normalizeAgentPlanSteps, summarizeAgentPlan, voiceStateTones } from '@maunting/ui'
 
 import { Schwarm, schwarmZustand } from '@/components/ai/voice/Schwarm'
 import {
@@ -430,14 +430,25 @@ export function OverlayFenster({ inApp = false }: OverlayFensterProps) {
 
       <div className={`pointer-events-none absolute inset-x-5 bottom-3 flex flex-col items-center text-center ${SCHATTEN_SCHRIFT}`}>
         {planSchritte.length > 0 && (() => {
-          const done = planSchritte.filter((s) => s.status === 'done').length
-          const aktiv = planSchritte.find((s) => s.status === 'in_progress')
-          const text = aktiv ? aktiv.title : t('ai.plan.completedTitle', 'Erledigt')
+          const safeSteps = normalizeAgentPlanSteps(planSchritte)
+          if (safeSteps.length === 0) return null
+          const summary = summarizeAgentPlan(safeSteps)
+          const text = summary.currentStep
+            ? summary.currentStep.title
+            : summary.allResolved
+              ? t('ai.plan.completedTitle', 'Erledigt')
+              : summary.firstPending
+                ? summary.firstPending.title
+                : t('ai.plan.idleTitle', 'Aufgabenliste')
           return (
-            <div className="mb-1.5 inline-flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-black/55 px-3 py-1 text-xs text-white backdrop-blur-md">
+            <div
+              className="mb-1.5 inline-flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-black/55 px-3 py-1 text-xs text-white backdrop-blur-md"
+              role="status"
+              aria-live="polite"
+            >
               <span className="truncate font-medium">{text}</span>
               <span className="shrink-0 tabular-nums text-white/65">
-                {done} / {planSchritte.length}
+                {summary.doneCount} / {summary.totalCount}
               </span>
             </div>
           )

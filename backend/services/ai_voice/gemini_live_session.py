@@ -364,6 +364,8 @@ class GeminiLiveSitzung:
         if call_id in self._gestartet:
             return
         self._gestartet.add(call_id)
+        if name == "update_plan":
+            return
         frame = voice_tool_frame("tool_start", {"name": name})
         if frame:
             await self._panel_senden(frame)

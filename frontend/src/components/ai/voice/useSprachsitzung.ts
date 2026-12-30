@@ -21,7 +21,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { AgentPlanStep } from '@maunting/ui'
+import { normalizeAgentPlanSteps, type AgentPlanStep } from '@maunting/ui'
 import { aiApi, type AiRegionalAnalysis } from '@/api/ai'
 import { wsProtokolle } from '@/api/client'
 import { wsUrl } from '@/config/api'
@@ -633,7 +633,7 @@ export function useSprachsitzung(
           setZustand('bereit')
           break
         case 'plan':
-          setPlanSchritte(Array.isArray(nachricht.steps) ? (nachricht.steps as AgentPlanStep[]) : [])
+          setPlanSchritte(normalizeAgentPlanSteps(nachricht.steps))
           break
         case 'debug': {
           const code = typeof nachricht.code === 'string' ? nachricht.code : null

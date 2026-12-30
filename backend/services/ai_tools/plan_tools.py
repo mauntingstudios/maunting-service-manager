@@ -10,6 +10,8 @@ kein ID-Tracking, keine Diff-Fehler, dadurch auch fuer kleinere lokale und
 
 from __future__ import annotations
 
+import itertools
+import json
 import re
 from typing import Any
 
@@ -18,6 +20,8 @@ from services.ai_tool_spec import werkzeug
 PLAN_STATUS_WERTE = ("pending", "in_progress", "done", "skipped", "failed")
 MAX_PLAN_SCHRITTE = 12
 MAX_TITEL_ZEICHEN = 120
+_MAX_ROH_TITEL_ZEICHEN = 4096
+_MAX_PRAEFIX_DURCHLAEUFE = 8
 
 _STATUS_ALIASE: dict[str, str] = {
     "pending": "pending",
@@ -79,11 +83,30 @@ def _status_normalisieren(roh: Any) -> str:
     return _STATUS_ALIASE.get(schluessel, "pending")
 
 
+def _status_aus_eintrag(eintrag: dict[str, Any]) -> str:
+    roh_status = eintrag.get("status")
+    if roh_status is None:
+        roh_status = eintrag.get("state")
+    if isinstance(roh_status, str) and roh_status.strip():
+        return _status_normalisieren(roh_status)
+    # Kleinmodell-Ergonomie: {"title": "...", "completed": true} / {"done": true}
+    if eintrag.get("done") is True or eintrag.get("completed") is True:
+        return "done"
+    if eintrag.get("failed") is True:
+        return "failed"
+    if eintrag.get("skipped") is True:
+        return "skipped"
+    if eintrag.get("in_progress") is True or eintrag.get("active") is True:
+        return "in_progress"
+    return "pending"
+
+
 def _titel_bereinigen(roh: Any) -> str:
     if not isinstance(roh, str):
         return ""
-    text = " ".join(roh.split())
-    while True:
+    # Hart vor split()/re.sub() deckeln, um O(n^2)-Last bei bösartigen Inputs zu verhindern.
+    text = " ".join(roh[:_MAX_ROH_TITEL_ZEICHEN].split())
+    for _ in range(_MAX_PRAEFIX_DURCHLAEUFE):
         neu = _NUMMER_PRAEFIX_RE.sub("", text).strip()
         if neu == text:
             break
@@ -97,14 +120,16 @@ def normalisiere_plan_schritte(raw_steps: Any) -> list[dict[str, str]]:
     """Bereinigt eine Modell-Aufgabenliste fehlertolerant.
 
     Akzeptiert auch typische Abweichungen kleiner Modelle: Alias-Statuswerte
-    (z. B. ``completed``, ``running``, ``erledigt``), versehentliche
-    Nummerierungen (``Schritt 1: ...``, ``1. ...``), alternative Titelfelder
+    (z. B. ``completed``, ``running``, ``erledigt``), boolesche Flags
+    (``completed: true``, ``done: true``), versehentliche Nummerierungen
+    (``Schritt 1: ...``, ``1. ...``), alternative Titelfelder
     (``content``, ``text``, ``step``) oder reine Zeichenketten.
     """
     if not isinstance(raw_steps, list):
         return []
     ergebnis: list[dict[str, str]] = []
-    for eintrag in raw_steps:
+    # Obergrenze gegen riesige Arrays aus leeren/ungueltigen Eintraegen.
+    for eintrag in itertools.islice(raw_steps, MAX_PLAN_SCHRITTE * 4):
         if len(ergebnis) >= MAX_PLAN_SCHRITTE:
             break
         if isinstance(eintrag, str):
@@ -112,17 +137,49 @@ def normalisiere_plan_schritte(raw_steps: Any) -> list[dict[str, str]]:
             status = "pending"
         elif isinstance(eintrag, dict):
             roh_titel = next(
-                (eintrag.get(k) for k in _TITEL_SCHLUESSEL if isinstance(eintrag.get(k), str) and eintrag.get(k).strip()),
+                (
+                    eintrag.get(k)
+                    for k in _TITEL_SCHLUESSEL
+                    if isinstance(eintrag.get(k), str) and eintrag.get(k).strip()
+                ),
                 "",
             )
             titel = _titel_bereinigen(roh_titel)
-            status = _status_normalisieren(eintrag.get("status") or eintrag.get("state"))
+            status = _status_aus_eintrag(eintrag)
         else:
             continue
         if not titel:
             continue
         ergebnis.append({"title": titel, "status": status})
     return ergebnis
+
+
+def parse_update_plan_steps(arguments: Any) -> tuple[list[dict[str, str]] | None, str | None]:
+    """Trennt gueltiges Leeren (``steps: []``) von kaputter Eingabe.
+
+    Gibt ``(schritte, None)`` bei Erfolg oder ``(None, fehlermeldung)`` zurueck,
+    damit fehlerhafte Modell-Aufrufe (z. B. ``{"steps": null}`` oder ``{}``) den
+    bestehenden Plan nicht still ueberschreiben.
+    """
+    if not isinstance(arguments, dict) or "steps" not in arguments or arguments["steps"] is None:
+        return None, "Argument 'steps' fehlt oder ist kein Array."
+    roh = arguments["steps"]
+    if isinstance(roh, str):
+        try:
+            geparst = json.loads(roh)
+        except (ValueError, json.JSONDecodeError):
+            return None, "Argument 'steps' muss ein Array aus {title, status}-Objekten sein."
+        if not isinstance(geparst, list):
+            return None, "Argument 'steps' muss ein Array aus {title, status}-Objekten sein."
+        roh = geparst
+    if not isinstance(roh, list):
+        return None, "Argument 'steps' muss ein Array aus {title, status}-Objekten sein."
+    if len(roh) == 0:
+        return [], None
+    schritte = normalisiere_plan_schritte(roh)
+    if not schritte:
+        return None, "Keine gueltigen Schritte in 'steps' gefunden. Erwartet wird [{title, status}]."
+    return schritte, None
 
 
 def plan_zusammenfassung(schritte: list[dict[str, str]]) -> dict[str, Any]:
@@ -149,8 +206,9 @@ def plan_modell_antwort(schritte: list[dict[str, str]]) -> dict[str, Any]:
 
 def handle_update_plan(db: Any, user: Any, arguments: dict[str, Any], **_: Any) -> dict[str, Any]:
     """Aktualisiert die sichtbare Aufgabenliste des laufenden Auftrags."""
-    roh = arguments.get("steps") if isinstance(arguments, dict) else []
-    schritte = normalisiere_plan_schritte(roh)
+    schritte, fehler = parse_update_plan_steps(arguments)
+    if fehler is not None or schritte is None:
+        return {"ok": False, "error": fehler or "Ungueltiges Argument 'steps'."}
     return plan_zusammenfassung(schritte)
 
 

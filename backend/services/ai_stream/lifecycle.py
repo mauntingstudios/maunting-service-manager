@@ -1677,7 +1677,15 @@ def _runde_filtern(
     if reine_warterunde:
         zustand["polling_rounds"] = int(zustand.get("polling_rounds", 0)) + 1
     warte_frei = reine_warterunde and zustand["polling_rounds"] <= polling_limit
-    if not warte_frei and _runde_zaehlen(zustand, rundendeckel):
+
+    from services.ai_tool_registry import PLAN_TOOLS
+    from services.ai_tools.plan_tools import MAX_PLAN_SCHRITTE
+
+    reine_planrunde = bool(frisch) and all(call.name in PLAN_TOOLS for call in frisch)
+    if reine_planrunde:
+        zustand["plan_rounds"] = int(zustand.get("plan_rounds", 0)) + 1
+    plan_frei = reine_planrunde and zustand["plan_rounds"] <= MAX_PLAN_SCHRITTE
+    if not warte_frei and not plan_frei and _runde_zaehlen(zustand, rundendeckel):
         # Ein Assistent, der abbricht *weil* er gruendlich war, ist
         # schlechter als einer, der mit dem Vorhandenen antwortet. Ab
         # hier gibt es keine Werkzeuge mehr, aber eine Antwort.

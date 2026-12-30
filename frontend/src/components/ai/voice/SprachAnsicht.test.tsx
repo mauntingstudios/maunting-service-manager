@@ -26,7 +26,14 @@ let sitzung: {
 }
 
 vi.mock('./useSprachsitzung', () => ({
-  useSprachsitzung: () => ({ ...sitzung, pegel: () => 0, starten, beenden }),
+  useSprachsitzung: () => ({
+    planSchritte: [],
+    leerePlan: vi.fn(),
+    ...sitzung,
+    pegel: () => 0,
+    starten,
+    beenden,
+  }),
 }))
 
 // Der Schwarm zeichnet in WebGL, und jsdom hat keinen Kontext. Hier geht es

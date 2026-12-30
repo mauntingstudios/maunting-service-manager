@@ -486,18 +486,22 @@ async def _anbieter_runde_streamen(
 def _alle_aufrufe_autonom_erlaubt(user_id: int, tool_calls: list) -> bool:
     """Prueft in einer kurzen DB-Sitzung, ob alle Read-Tools autonom laufen duerfen."""
     from services import ai_autonomy_service
+    from services.ai_tool_registry import PLAN_TOOLS
 
     with SessionLocal() as db_check:
         benutzer = db_check.get(User, user_id)
         if benutzer is None:
             return False
         return all(
-            call.name in READ_TOOLS
-            and ai_autonomy_service.autonomy_allows(
-                db_check,
-                user=benutzer,
-                server_id=(call.arguments or {}).get("server_id"),
-                tool_name=call.name,
+            call.name in PLAN_TOOLS
+            or (
+                call.name in READ_TOOLS
+                and ai_autonomy_service.autonomy_allows(
+                    db_check,
+                    user=benutzer,
+                    server_id=(call.arguments or {}).get("server_id"),
+                    tool_name=call.name,
+                )
             )
             for call in tool_calls
         )
@@ -1405,13 +1409,22 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                 parkgrund = "desktop_jobs"
                 break
 
-            kinds = {
-                "write"
-                if call.name in WRITE_TOOLS
-                or call.name in vorbereitung.mcp_schreib_werkzeuge
-                else "read"
-                for call in current_usage.tool_calls
-            }
+            from services.ai_tool_registry import PLAN_TOOLS
+
+            nicht_plan_calls = [
+                call for call in current_usage.tool_calls if call.name not in PLAN_TOOLS
+            ]
+            kinds = (
+                {
+                    "write"
+                    if call.name in WRITE_TOOLS
+                    or call.name in vorbereitung.mcp_schreib_werkzeuge
+                    else "read"
+                    for call in nicht_plan_calls
+                }
+                if nicht_plan_calls
+                else {"read"}
+            )
             rundenaufrufe = list(current_usage.tool_calls)
             if kinds != {"write"}:
                 deferred_calls, filter_signal = ai_stream._runde_filtern(

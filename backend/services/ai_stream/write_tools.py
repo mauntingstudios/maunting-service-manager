@@ -785,7 +785,27 @@ async def _schreibrunde_ausfuehren(
     # Sie steht hier und nicht in `_persist_write_proposals`, weil
     # diese Funktion gleich in einem Thread laeuft; `veroeffentlichen`
     # gehoert auf die Ereignisschleife.
-    _werkzeuge_ansagen(run_id, current_usage.tool_calls)
+    from services.ai_tool_registry import PLAN_TOOLS
+    from services.ai_tools.plan_tools import parse_update_plan_steps, plan_modell_antwort
+
+    alle_aufrufe = list(current_usage.tool_calls)
+    plan_calls = [call for call in alle_aufrufe if call.name in PLAN_TOOLS]
+    arbeits_calls = [call for call in alle_aufrufe if call.name not in PLAN_TOOLS]
+    plan_antworten: dict[str, dict] = {}
+    for call in plan_calls:
+        schritte, plan_fehler = parse_update_plan_steps(call.arguments)
+        if plan_fehler is not None or schritte is None:
+            plan_antworten[call.id] = {
+                "ok": False,
+                "error": plan_fehler or "Ungueltiges Argument 'steps'.",
+            }
+        else:
+            if run_id is not None:
+                ai_run_broker.veroeffentlichen(run_id, "plan", {"steps": schritte})
+            zustand["plan"] = schritte
+            plan_antworten[call.id] = plan_modell_antwort(schritte)
+
+    _werkzeuge_ansagen(run_id, arbeits_calls)
     # Die Ethik-Engine beraet vor den Vorschlaegen, und ihr Urteil geht mit dem
     # Ergebnis an das Modell (`_write_followup_messages`). Nach der Ansage:
     # ein Urteil dauert einen Modellaufruf, und der soll nicht still sein.
@@ -798,7 +818,7 @@ async def _schreibrunde_ausfuehren(
 
     ethik_runde = await ai_ethics_service.ethik_runde_starten(
         user_id=user_id,
-        aufrufe=list(current_usage.tool_calls),
+        aufrufe=arbeits_calls,
         bevorzugt_id=getattr(vorbereitung.provider, "id", None),
     )
     try:
@@ -806,7 +826,7 @@ async def _schreibrunde_ausfuehren(
             ai_stream._persist_write_proposals,
             user_id=user_id,
             conversation_id=conversation_id,
-            tool_calls=current_usage.tool_calls,
+            tool_calls=arbeits_calls,
             correlation_id=vorbereitung.request_id,
             run_id=run_id,
             guardian=guardian,
@@ -814,7 +834,7 @@ async def _schreibrunde_ausfuehren(
         )
     finally:
         ethik = await ethik_runde.abschliessen()
-    call_by_id = {call.id: call for call in current_usage.tool_calls}
+    call_by_id = {call.id: call for call in arbeits_calls}
     for proposal in proposals:
         call = call_by_id.get(proposal.get("call_id"))
         if call is not None:
@@ -845,12 +865,37 @@ async def _schreibrunde_ausfuehren(
     followup_msgs = await asyncio.to_thread(
         _write_followup_messages,
         conversation_id=conversation_id,
-        tool_calls=current_usage.tool_calls,
+        tool_calls=arbeits_calls,
         proposals=proposals,
         run_id=run_id,
         rundentext=rundentext,
         ethik=ethik,
     )
+    if plan_calls:
+        # Die Assistant-Nachricht enthaelt alle Aufrufe der Runde; jedes
+        # `update_plan` erhaelt seine direkte kompakte Rueckmeldung.
+        if followup_msgs and followup_msgs[0].get("role") == "assistant":
+            followup_msgs[0]["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, ensure_ascii=True),
+                    },
+                }
+                for call in alle_aufrufe
+            ]
+        for call in plan_calls:
+            followup_msgs.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(
+                    plan_antworten[call.id],
+                    ensure_ascii=True,
+                    separators=(",", ":"),
+                ),
+            })
     provider_messages.extend(followup_msgs)
     zustand["write_rounds"] = int(zustand.get("write_rounds", 0)) + 1
     # Dieselbe Rundennaht wie im Lesepfad weiter unten, und sie steht

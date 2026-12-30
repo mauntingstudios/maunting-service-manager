@@ -10,6 +10,7 @@ import { ChatHintergrund } from '@/features/chatHintergrund'
 import { AI_ZUSTELLUNG_EVENT } from '@/lib/aiZustellung'
 import { toast } from '@/stores/toastStore'
 import { AiVerlauf, mergeEntries } from './AiVerlauf'
+import { useAgentPlanLabels } from './useAgentPlanLabels'
 import { useAiLauf } from './useAiLauf'
 
 /** Derselbe Takt wie im Guardian-Fenster, aus denselben Gründen. */
@@ -40,6 +41,7 @@ export interface WorkerAnsichtProps {
 
 export function WorkerAnsicht({ conversationId, compact = false, onClose }: WorkerAnsichtProps) {
   const { t } = useTranslation()
+  const planLabels = useAgentPlanLabels()
   const [laedt, setLaedt] = useState(true)
   const [titel, setTitel] = useState<string | null>(null)
   const [lauf, setLauf] = useState<AiRunInfo | null>(null)
@@ -275,14 +277,7 @@ export function WorkerAnsicht({ conversationId, compact = false, onClose }: Work
               variant="glass"
               onDismiss={leerePlan}
               className="mb-4"
-              labels={{
-                regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
-                completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
-                idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
-                toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
-                toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
-                dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
-              }}
+              labels={planLabels}
             />
           )}
           {verschwunden && !laedt && (

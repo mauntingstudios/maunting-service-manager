@@ -8,6 +8,7 @@ import { RegionalAnalysisLayout } from '../geo/RegionalAnalysisLayout'
 import { OffeneKarten } from './OffeneKarten'
 import { Schwarm, schwarmZustand } from './Schwarm'
 import { useSprachsitzung, type Beleg, type Sprachzustand } from './useSprachsitzung'
+import { useAgentPlanLabels } from '../useAgentPlanLabels'
 import { AgentPlanBar, Button } from '@maunting/ui'
 
 /**
@@ -30,6 +31,7 @@ export function SprachAnsicht({
   documentUid?: string
 }) {
   const { t } = useTranslation()
+  const planLabels = useAgentPlanLabels()
   const {
     zustand,
     abgelaufen,
@@ -206,21 +208,20 @@ export function SprachAnsicht({
           <ActiveProcessesCard processes={dynamicProcesses} className="hidden min-h-0 lg:block" />
 
           {planSchritte.length > 0 && (
-            <AgentPlanBar
-              steps={planSchritte}
-              active={zustand === 'denkt' || zustand === 'spricht' || werkzeugLaeuft}
-              variant="glass"
-              onDismiss={leerePlan}
-              className="shrink-0"
-              labels={{
-                regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
-                completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
-                idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
-                toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
-                toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
-                dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
-              }}
-            />
+            <div className="min-h-0 shrink overflow-y-auto">
+              <AgentPlanBar
+                steps={planSchritte}
+                active={
+                  zustand === 'denkt'
+                  || zustand === 'spricht'
+                  || werkzeugLaeuft
+                  || (laeuft && planSchritte.some((step) => step.status === 'in_progress'))
+                }
+                variant="glass"
+                onDismiss={leerePlan}
+                labels={planLabels}
+              />
+            </div>
           )}
 
           {/* Steuerungsleiste unten */}
@@ -262,15 +263,15 @@ export function SprachAnsicht({
 
   // 2. STANDARD-ZENTRIERTE SPRACHANSICHT
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 py-6">
+    <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-4 sm:px-6 sm:py-6">
       <Schwarm
         zustand={figur}
         pegel={pegel}
         impulse={werkzeugStarts}
         className={
-          wartendeKarten > 0
-            ? 'h-[clamp(120px,22vh,260px)] w-full max-w-5xl'
-            : 'h-[clamp(260px,56vh,600px)] w-full max-w-5xl'
+          wartendeKarten > 0 || planSchritte.length > 0
+            ? 'h-[clamp(120px,22vh,260px)] w-full max-w-5xl shrink-0'
+            : 'h-[clamp(260px,56vh,600px)] w-full max-w-5xl shrink-0'
         }
       />
 
@@ -285,18 +286,16 @@ export function SprachAnsicht({
       {planSchritte.length > 0 && (
         <AgentPlanBar
           steps={planSchritte}
-          active={zustand === 'denkt' || zustand === 'spricht' || werkzeugLaeuft}
+          active={
+            zustand === 'denkt'
+            || zustand === 'spricht'
+            || werkzeugLaeuft
+            || (laeuft && planSchritte.some((step) => step.status === 'in_progress'))
+          }
           variant="glass"
           onDismiss={leerePlan}
-          className="mt-4 w-full max-w-lg"
-          labels={{
-            regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
-            completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
-            idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
-            toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
-            toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
-            dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
-          }}
+          className="mt-4 w-full max-w-lg shrink-0"
+          labels={planLabels}
         />
       )}
 
