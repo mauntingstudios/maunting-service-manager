@@ -581,15 +581,25 @@ def voice_werkzeug_ausfuehren(
 
     if call.name in PLAN_TOOLS:
         from services.ai_tools.plan_tools import (
-            normalisiere_plan_schritte,
-            plan_zusammenfassung,
+            parse_update_plan_steps,
+            plan_modell_antwort,
         )
 
-        schritte = normalisiere_plan_schritte(
-            call.arguments.get("steps") if isinstance(call.arguments, dict) else []
+        schritte, plan_fehler = parse_update_plan_steps(call.arguments)
+        if plan_fehler is not None or schritte is None:
+            fehler_text = plan_fehler or "Ungueltiges Argument 'steps'."
+            return (
+                {"ok": False, "error": fehler_text},
+                fehler_text,
+                {"tool_name": call.name, "failed": True},
+                [],
+            )
+        return (
+            plan_modell_antwort(schritte),
+            None,
+            {"tool_name": call.name, "plan_steps": schritte},
+            [],
         )
-        wert = plan_zusammenfassung(schritte)
-        return wert, None, {"tool_name": call.name, "plan_steps": schritte}, []
 
     if call.name == "execute_server_action":
         from services.ai_voice.voice_dispatcher import dispatch_voice_action
@@ -1157,13 +1167,17 @@ async def _lesewellen_ausfuehren(
     async def _einer(call):
         if call.name in PLAN_TOOLS:
             from services.ai_tools.plan_tools import (
-                normalisiere_plan_schritte,
+                parse_update_plan_steps,
                 plan_modell_antwort,
             )
 
-            schritte = normalisiere_plan_schritte(
-                call.arguments.get("steps") if isinstance(call.arguments, dict) else []
-            )
+            schritte, plan_fehler = parse_update_plan_steps(call.arguments)
+            if plan_fehler is not None or schritte is None:
+                return (
+                    call,
+                    {"ok": False, "error": plan_fehler or "Ungueltiges Argument 'steps'."},
+                    {"tool_name": call.name, "failed": True},
+                )
             if run_id is not None:
                 ai_run_broker.veroeffentlichen(run_id, "plan", {"steps": schritte})
             if zustand is not None:
@@ -1233,7 +1247,7 @@ async def _lesewellen_ausfuehren(
 
     ethik_runde = await ai_ethics_service.ethik_runde_starten(
         user_id=user_id,
-        aufrufe=list(tool_calls),
+        aufrufe=[call for call in tool_calls if call.name not in PLAN_TOOLS],
         bevorzugt_id=ethik_anbieter_id,
     )
     ethik = ethik_runde.hinweise

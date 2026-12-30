@@ -10,6 +10,7 @@ import { usePublicSettingsStore } from '@/stores/publicSettingsStore'
 import { formatiereDatumZeit, formatiereUhrzeit, type ChatKontingentSperre } from './aiQuotaBlock'
 import { AiAnhangLeiste } from './anhaenge/AiAnhangLeiste'
 import { AiMemoryNotice } from './AiMemoryNotice'
+import { useAgentPlanLabels } from './useAgentPlanLabels'
 
 export interface SlashBefehl {
   id: string
@@ -132,6 +133,7 @@ export function AiChatComposerHinweise({
   singraShell = false,
 }: Props) {
   const { t } = useTranslation()
+  const planLabels = useAgentPlanLabels()
 
   return (
     <>
@@ -143,14 +145,7 @@ export function AiChatComposerHinweise({
                 variant={singraShell ? 'glass' : 'default'}
                 onDismiss={onDismissPlan}
                 className="mb-2"
-                labels={{
-                  regionLabel: t('ai.plan.regionLabel', 'Aufgabenliste'),
-                  completedTitle: t('ai.plan.completedTitle', 'Erledigt'),
-                  idleTitle: t('ai.plan.idleTitle', 'Aufgabenliste'),
-                  toggleExpand: t('ai.plan.toggleExpand', 'Aufgabenliste ausklappen'),
-                  toggleCollapse: t('ai.plan.toggleCollapse', 'Aufgabenliste einklappen'),
-                  dismiss: t('ai.plan.dismiss', 'Aufgabenliste ausblenden'),
-                }}
+                labels={planLabels}
               />
             )}
             {memoryNoticeDue && scopeKind !== 'docs' && (

@@ -54,7 +54,13 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 vi.mock('@/components/ai/voice/useSprachsitzung', () => ({
   useSprachsitzung: (_providerId: unknown, modus?: string) => {
-    return { ...sitzung, pegel: () => 0, starten: () => starten(modus), beenden }
+    return {
+      planSchritte: [],
+      ...sitzung,
+      pegel: () => 0,
+      starten: () => starten(modus),
+      beenden,
+    }
   },
 }))
 

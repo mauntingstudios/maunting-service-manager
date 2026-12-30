@@ -186,8 +186,10 @@ class Abzug:
         self.abschnitte.append(denk_abschnitt(stueck))
 
     def plan_setzen(self, schritte: list[dict]) -> None:
-        """Ersetzt die aktuelle Aufgabenliste atomar."""
-        self.plan = [dict(s) for s in schritte if isinstance(s, dict)]
+        """Ersetzt die aktuelle Aufgabenliste atomar und begrenzt sie defensiv."""
+        from services.ai_tools.plan_tools import normalisiere_plan_schritte
+
+        self.plan = normalisiere_plan_schritte(schritte)
 
     def kopie(self) -> "Abzug":
         """Ein Standbild — **nicht** der weiterlaufende Abzug selbst.
@@ -449,12 +451,14 @@ def veroeffentlichen(
 
 
 def _abzug_aus_snapshot(run_id: str, snap: dict) -> Abzug:
+    from services.ai_tools.plan_tools import normalisiere_plan_schritte
+
     return Abzug(
         run_id=run_id,
         status=str(snap.get("status") or "running"),
         message_id=snap.get("message_id"),
         abschnitte=[dict(s) for s in (snap.get("sections") or []) if isinstance(s, dict)],
-        plan=[dict(s) for s in (snap.get("plan") or []) if isinstance(s, dict)],
+        plan=normalisiere_plan_schritte(snap.get("plan")),
         frage=snap.get("question"),
         vorschlaege=list(snap.get("proposals") or []),
         stop_reason=snap.get("stop_reason"),

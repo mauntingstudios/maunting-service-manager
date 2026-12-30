@@ -39,6 +39,80 @@ export interface AgentPlanBarProps {
 }
 
 const DEFAULT_PROGRESS = (done: number, total: number) => `${done} / ${total}`
+const VALID_STATUSES: ReadonlySet<AgentPlanStepStatus> = new Set([
+  'pending',
+  'in_progress',
+  'done',
+  'skipped',
+  'failed',
+])
+const MAX_RENDERED_STEPS = 12
+const MAX_TITLE_LENGTH = 120
+
+export function normalizeAgentPlanSteps(raw: unknown): AgentPlanStep[] {
+  if (!Array.isArray(raw)) return []
+  const result: AgentPlanStep[] = []
+  const limit = Math.min(raw.length, MAX_RENDERED_STEPS * 4)
+  for (let i = 0; i < limit && result.length < MAX_RENDERED_STEPS; i += 1) {
+    const item = raw[i]
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const rawTitle = record.title
+    if (typeof rawTitle !== 'string') continue
+    const trimmed = rawTitle.trim()
+    if (!trimmed) continue
+    const title = trimmed.length > MAX_TITLE_LENGTH ? `${trimmed.slice(0, MAX_TITLE_LENGTH - 1).trimEnd()}…` : trimmed
+    const rawStatus = record.status
+    const status: AgentPlanStepStatus =
+      typeof rawStatus === 'string' && VALID_STATUSES.has(rawStatus as AgentPlanStepStatus)
+        ? (rawStatus as AgentPlanStepStatus)
+        : 'pending'
+    result.push({ title, status })
+  }
+  return result
+}
+
+export interface AgentPlanSummary {
+  totalCount: number
+  doneCount: number
+  skippedCount: number
+  failedCount: number
+  currentStep?: AgentPlanStep
+  firstPending?: AgentPlanStep
+  allResolved: boolean
+  hasOpenSteps: boolean
+}
+
+export function summarizeAgentPlan(steps: AgentPlanStep[]): AgentPlanSummary {
+  const totalCount = steps.length
+  let doneCount = 0
+  let skippedCount = 0
+  let failedCount = 0
+  let currentStep: AgentPlanStep | undefined
+  let firstPending: AgentPlanStep | undefined
+
+  for (const step of steps) {
+    if (step.status === 'done') doneCount += 1
+    else if (step.status === 'skipped') skippedCount += 1
+    else if (step.status === 'failed') failedCount += 1
+    else if (step.status === 'in_progress' && !currentStep) currentStep = step
+    else if (step.status === 'pending' && !firstPending) firstPending = step
+  }
+
+  const allResolved = totalCount > 0 && doneCount + skippedCount === totalCount && failedCount === 0
+  const hasOpenSteps = Boolean(currentStep || firstPending)
+
+  return {
+    totalCount,
+    doneCount,
+    skippedCount,
+    failedCount,
+    currentStep,
+    firstPending,
+    allResolved,
+    hasOpenSteps,
+  }
+}
 
 function getStatusIcon(status: AgentPlanStepStatus, active: boolean, glass: boolean) {
   switch (status) {
@@ -46,7 +120,7 @@ function getStatusIcon(status: AgentPlanStepStatus, active: boolean, glass: bool
       return <CheckCircle2 className="h-4 w-4 shrink-0 text-status-success" aria-hidden="true" />
     case 'in_progress':
       return active ? (
-        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
+        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
       ) : (
         <Circle className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
       )
@@ -76,7 +150,7 @@ function getStatusIcon(status: AgentPlanStepStatus, active: boolean, glass: bool
 }
 
 export function AgentPlanBar({
-  steps,
+  steps: rawSteps,
   active = false,
   variant = 'glass',
   autoCollapseMs = 4500,
@@ -84,11 +158,15 @@ export function AgentPlanBar({
   className,
   labels,
 }: AgentPlanBarProps) {
+  const steps = normalizeAgentPlanSteps(rawSteps)
   const [expanded, setExpanded] = useState(false)
   const prevCountRef = useRef(0)
   const prevActiveRef = useRef(active)
   const userToggledRef = useRef(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const summary = summarizeAgentPlan(steps)
+  const shouldAutoExpand = active || summary.hasOpenSteps
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -111,22 +189,26 @@ export function AgentPlanBar({
     if (prevCount === 0 && steps.length > 0) {
       clearTimer()
       userToggledRef.current = false
-      setExpanded(true)
-      if (autoCollapseMs > 0) {
-        timerRef.current = setTimeout(() => {
-          if (!userToggledRef.current) {
-            setExpanded(false)
-          }
-          timerRef.current = null
-        }, autoCollapseMs)
+      if (shouldAutoExpand) {
+        setExpanded(true)
+        if (autoCollapseMs > 0) {
+          timerRef.current = setTimeout(() => {
+            if (!userToggledRef.current) {
+              setExpanded(false)
+            }
+            timerRef.current = null
+          }, autoCollapseMs)
+        }
+      } else {
+        setExpanded(false)
       }
     }
-  }, [steps.length, autoCollapseMs])
+  }, [steps.length, autoCollapseMs, shouldAutoExpand])
 
   useEffect(() => {
     const wasActive = prevActiveRef.current
     prevActiveRef.current = active
-    if (wasActive && !active && !userToggledRef.current && steps.length > 0) {
+    if (wasActive && !active && !userToggledRef.current && prevCountRef.current > 0 && steps.length > 0) {
       clearTimer()
       setExpanded(false)
     }
@@ -143,13 +225,7 @@ export function AgentPlanBar({
   }
 
   const glass = variant === 'glass'
-  const totalCount = steps.length
-  const doneCount = steps.filter((step) => step.status === 'done').length
-  const skippedCount = steps.filter((step) => step.status === 'skipped').length
-  const failedCount = steps.filter((step) => step.status === 'failed').length
-  const currentStep = steps.find((step) => step.status === 'in_progress')
-  const firstPending = steps.find((step) => step.status === 'pending')
-  const allResolved = doneCount + skippedCount === totalCount && failedCount === 0
+  const { totalCount, doneCount, failedCount, currentStep, firstPending, allResolved } = summary
 
   const summaryText = currentStep
     ? currentStep.title
@@ -163,7 +239,7 @@ export function AgentPlanBar({
 
   const headerIcon =
     active && currentStep ? (
-      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
+      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
     ) : allResolved ? (
       <CheckCircle2 className="h-4 w-4 shrink-0 text-status-success" aria-hidden="true" />
     ) : failedCount > 0 && !active ? (
@@ -199,20 +275,22 @@ export function AgentPlanBar({
         className
       )}
     >
-      <div className="flex min-h-[42px] items-center gap-1 pr-1.5">
+      <span className="sr-only" role="status" aria-live="polite">
+        {`${summaryText} (${progressText})`}
+      </span>
+      <div className="flex min-h-[44px] sm:min-h-[42px] items-center gap-1 pr-1">
         <button
           type="button"
           onClick={handleToggle}
           aria-expanded={expanded}
           aria-label={`${toggleLabel}: ${summaryText} (${progressText})`}
           className={cx(
-            'flex min-h-[42px] min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
+            'flex min-h-[44px] sm:min-h-[42px] min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
             glass ? 'hover:bg-white/5' : 'hover:bg-surface-container-highest/60'
           )}
         >
           {headerIcon}
           <span
-            aria-live="polite"
             className={cx(
               'min-w-0 flex-1 truncate font-medium',
               glass ? 'text-white/95' : 'text-on-surface'
@@ -244,7 +322,7 @@ export function AgentPlanBar({
             onClick={onDismiss}
             aria-label={labels?.dismiss ?? 'Aufgabenliste ausblenden'}
             className={cx(
-              'grid h-8 w-8 shrink-0 place-items-center rounded-full p-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
+              'grid h-10 w-10 sm:h-8 sm:w-8 shrink-0 place-items-center rounded-full p-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
               glass
                 ? 'text-white/60 hover:bg-white/10 hover:text-white'
                 : 'text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface'
