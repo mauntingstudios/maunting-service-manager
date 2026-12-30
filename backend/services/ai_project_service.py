@@ -832,60 +832,92 @@ def write_project_file(
     return row
 
 
+def outline_project_file(
+    db: Session,
+    user: User,
+    project_id: str,
+    rel_path: str,
+) -> dict:
+    """Liefert eine kompakte Symbol- und Strukturuebersicht (Klassen, Funktionen, Sektionen)."""
+    from services.ai_project_code_intel import extract_file_outline
+
+    current_file = read_project_file(db, user, project_id, rel_path)
+    outline = extract_file_outline(current_file.path, current_file.content or "")
+    return {
+        "project_id": str(project_id),
+        "path": current_file.path,
+        **outline,
+    }
+
+
+def search_project_files(
+    db: Session,
+    user: User,
+    project_id: str,
+    query: str,
+    *,
+    mode: str = "exact",
+    path_prefix: str | None = None,
+    is_regex: bool = False,
+    limit: int = 25,
+) -> dict:
+    """Sucht kompakt-exakt oder semantisch (ueber ai_embedding_service) im Projekt."""
+    from services.ai_project_code_intel import (
+        search_project_files_exact,
+        search_project_files_semantic,
+    )
+
+    project = get_project(db, user, project_id)
+    file_rows = (
+        db.query(AiProjectFile)
+        .filter(AiProjectFile.project_id == project.id)
+        .order_by(AiProjectFile.path.asc())
+        .all()
+    )
+    files: list[tuple[str, str]] = [
+        (row.path, row.content or "")
+        for row in file_rows
+        if row.path and not row.path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".woff2", ".ico", ".zip"))
+    ]
+    eff_mode = (mode or "exact").strip().lower()
+    if eff_mode == "semantic":
+        hits, used_mode = search_project_files_semantic(
+            db, files, query, path_prefix=path_prefix, max_results=min(limit, 12)
+        )
+        return {
+            "project_id": project.id,
+            "mode": used_mode,
+            "total": len(hits),
+            "results": hits,
+        }
+    hits = search_project_files_exact(
+        files, query, is_regex=is_regex, path_prefix=path_prefix, max_results=limit
+    )
+    return {
+        "project_id": project.id,
+        "mode": "exact",
+        "total": len(hits),
+        "results": hits,
+    }
+
+
 def patch_project_file(
     db: Session,
     user: User,
     project_id: str,
     rel_path: str,
-    edits: list[dict[str, str]],
+    edits: list[dict],
     *,
     mime_type: str = "text/plain",
 ) -> tuple[AiProjectFile, int]:
-    """Ersetzt gezielt eine oder mehrere Textstellen in einer bestehenden Projektdatei ohne Vollersetzung."""
-    if not edits:
-        raise AiProjectError("Es wurden keine Ersetzungen angegeben")
+    """Ersetzt gezielt eine oder mehrere Text- oder Zeilenstellen in einer bestehenden Projektdatei."""
+    from services.ai_project_code_intel import apply_smart_patch
 
     current_file = read_project_file(db, user, project_id, rel_path)
     old_content = current_file.content or ""
-    new_content = old_content
-
-    applied_count = 0
-    for idx, edit in enumerate(edits, 1):
-        find_text = edit.get("find")
-        replace_text = edit.get("replace")
-        if find_text is None or replace_text is None:
-            raise AiProjectError(f"Ersetzung #{idx} muss 'find' und 'replace' enthalten")
-        if not find_text:
-            raise AiProjectError(f"Suchtext in Ersetzung #{idx} darf nicht leer sein")
-
-        count = new_content.count(find_text)
-        if count == 0:
-            find_norm = find_text.replace("\r\n", "\n")
-            content_norm = new_content.replace("\r\n", "\n")
-            if find_norm in content_norm:
-                count_norm = content_norm.count(find_norm)
-                if count_norm == 1:
-                    new_content = content_norm.replace(find_norm, (replace_text or "").replace("\r\n", "\n"), 1)
-                    applied_count += 1
-                    continue
-                elif count_norm > 1:
-                    raise AiProjectError(
-                        f"Der Suchtext in '{rel_path}' kommt {count_norm}-mal vor. "
-                        "Bitte mehr Zeilen Kontext angeben, damit die Stelle eindeutig ist."
-                    )
-            raise AiProjectError(
-                f"Der Suchtext in '{rel_path}' wurde nicht gefunden. "
-                "Bitte den exakten Codeausschnitt inklusive Einrückung und Zeilenumbrüchen angeben."
-            )
-        if count > 1:
-            raise AiProjectError(
-                f"Der Suchtext in '{rel_path}' kommt {count}-mal vor. "
-                "Bitte mehr Zeilen Kontext angeben, damit die Stelle eindeutig ist."
-            )
-
-        new_content = new_content.replace(find_text, replace_text, 1)
-        applied_count += 1
-
+    new_content, applied_count = apply_smart_patch(
+        old_content, edits, rel_path, error_cls=AiProjectError
+    )
     updated_file = write_project_file(
         db,
         user,

@@ -1527,9 +1527,23 @@
       }
     },
     "memorySearch": {
-      "title": "Bedeutungssuche ohne lokales Modell",
-      "description": "Die Bedeutungssuche findet Erinnerungen und Skills auch über Sprachgrenzen hinweg. Sie rechnet mit einem lokalen Modell, und dabei verlässt nichts das Panel. Fehlt dieses Modell, kann sie ersatzweise bei einem Anbieter rechnen, den du hier wählst.",
+      "title": "Bedeutungssuche & Embedding-Modell",
+      "description": "Die Bedeutungssuche findet Erinnerungen, Skills und Code-Abschnitte auch über Sprachgrenzen hinweg. Standardmäßig rechnet sie mit dem lokalen Modell im Panel; bei Bedarf kannst du einen eigenen Anbieter samt konkretem Embedding-Modell als Ersatz oder ausschließlich festlegen.",
       "choice": "Ersatz, wenn das lokale Modell fehlt",
+      "modeLabel": "Modus",
+      "modes": {
+        "local_first": "Lokal zuerst (Standard)",
+        "local_only": "Nur lokal",
+        "provider_only": "Nur Anbieter-Modell"
+      },
+      "providerLabel": "Anbieter",
+      "selectProvider": "Anbieter wählen …",
+      "modelLabel": "Embedding-Modell",
+      "selectModel": "Modell wählen …",
+      "modelPlaceholder": "z. B. text-embedding-3-small",
+      "showAllModels": "Alle Katalogmodelle zeigen",
+      "onlyEmbeddingModels": "Nur Embedding-Modelle zeigen",
+      "providerOnlyActive": "Die Suche rechnet ausschließlich über {{model}}.",
       "options": {
         "off": "Aus",
         "google": "Google AI Studio",

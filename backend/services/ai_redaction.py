@@ -388,6 +388,17 @@ def redact_and_count(value: str) -> tuple[str, int]:
     return text, a + b + c + d + e + g + h
 
 
+def redact_code_secrets_only(value: str) -> str:
+    """Schwaerzt echte Schluessel/Token in Quellcode, laesst Platzhalter-E-Mails und CSS-Variablen intakt."""
+    if not value:
+        return value
+    text, _ = _PRIVATE_KEY_RE.subn("[REDACTED_PRIVATE_KEY]", value)
+    text, _ = _AUTHORIZATION_BEARER_RE.subn("Authorization=[REDACTED]", text)
+    text, _ = _BEARER_RE.subn("Bearer [REDACTED]", text)
+    text, _ = _KNOWN_TOKEN_RE.subn("[REDACTED_TOKEN]", text)
+    return text
+
+
 def redact_sensitive_text(value: str) -> str:
     """Entfernt typische Credentials (Passwörter, Tokens, Keys) vor Persistenz und Providertransfer."""
     return redact_and_count(value)[0]

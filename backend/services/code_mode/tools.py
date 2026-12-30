@@ -25,6 +25,7 @@ from services.ai_tool_registry import (
     ALWAYS_CONFIRM_TOOLS,
     ASK_TOOLS,
     DESKTOP_TOOLS,
+    PLAN_TOOLS,
     READ_TOOLS,
     WRITE_TOOLS,
     verlangt_klick,
@@ -119,6 +120,7 @@ class CodeModeExecutionOutcome:
     pending_questions: list[dict[str, Any]] = field(default_factory=list)
     pending_wake: dict[str, Any] | None = None
     pending_desktop_calls: list[dict[str, Any]] = field(default_factory=list)
+    plan_updates: list[list[dict[str, str]]] = field(default_factory=list)
     sandbox_unavailable: bool = False
 
 
@@ -191,6 +193,17 @@ def execute_code_mode_script(
         arguments = params.get("arguments")
         if not isinstance(arguments, dict):
             arguments = {}
+
+        if tool_name in PLAN_TOOLS:
+            from services.ai_tools.plan_tools import parse_update_plan_steps, plan_modell_antwort
+
+            schritte, plan_fehler = parse_update_plan_steps(arguments)
+            if plan_fehler is not None or schritte is None:
+                err_msg = plan_fehler or "Ungueltiges Argument 'steps'."
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": err_msg})
+                return {"ok": False, "error": err_msg}
+            outcome.plan_updates.append(schritte)
+            return plan_modell_antwort(schritte)
 
         entry = by_name.get(tool_name)
         if entry is None:

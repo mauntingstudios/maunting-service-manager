@@ -28,6 +28,8 @@ _WORKSPACE = _function(
                     "list_projects",
                     "create_project",
                     "list_files",
+                    "file_outline",
+                    "search_files",
                     "read_file",
                     "write_file",
                     "patch_file",
@@ -87,6 +89,11 @@ _WORKSPACE = _function(
             "content": {"type": "string", "maxLength": 200000},
             "find": {"type": "string", "maxLength": 50000, "description": "Exakter zu ersetzender Codeblock (patch_file)."},
             "replace": {"type": "string", "maxLength": 50000, "description": "Neuer Codeblock (patch_file)."},
+            "start_line": {"type": "integer", "minimum": 1, "description": "Startzeile (1-basiert, fuer read_file/patch_file)."},
+            "end_line": {"type": "integer", "minimum": 1, "description": "Endzeile (1-basiert inklusiv, fuer read_file/patch_file)."},
+            "search_mode": {"type": "string", "enum": ["exact", "semantic"], "description": "Suchmodus fuer search_files (Standard: exact)."},
+            "is_regex": {"type": "boolean", "description": "Regex-Suche bei search_files (mode=exact)."},
+            "path_prefix": {"type": "string", "maxLength": 240, "description": "Optionaler Ordner- oder Pfadpraefix fuer search_files."},
             "edits": {
                 "type": "array",
                 "items": {
@@ -94,8 +101,10 @@ _WORKSPACE = _function(
                     "properties": {
                         "find": {"type": "string", "maxLength": 50000},
                         "replace": {"type": "string", "maxLength": 50000},
+                        "start_line": {"type": "integer", "minimum": 1},
+                        "end_line": {"type": "integer", "minimum": 1},
                     },
-                    "required": ["find", "replace"],
+                    "required": ["replace"],
                 },
             },
             "command": {"type": "string", "maxLength": 2000},
@@ -158,6 +167,8 @@ DEFINITIONEN = [_WORKSPACE, _CREATE]
 _LESENDE_AKTIONEN = frozenset({
     "list_projects",
     "list_files",
+    "file_outline",
+    "search_files",
     "read_file",
     "preview_inspect",
     "get_environment",
@@ -374,9 +385,50 @@ def projekt_werkzeug(
         if action == "list_files":
             files = ai_project_service.list_project_files(db, user, pid)
             return {"project_id": pid, "files": [{"path": f.path, "size_bytes": f.size_bytes} for f in files]}
+        if action == "file_outline":
+            return ai_project_service.outline_project_file(
+                db, user, pid, str(arguments.get("path") or "")
+            )
+        if action == "search_files":
+            query_str = str(arguments.get("query") or arguments.get("find") or "").strip()
+            search_mode = str(arguments.get("search_mode") or arguments.get("mode") or "exact").strip().lower()
+            if search_mode not in ("exact", "semantic"):
+                search_mode = "exact"
+            raw_limit = arguments.get("limit")
+            limit_int = int(raw_limit) if isinstance(raw_limit, int) else 25
+            return ai_project_service.search_project_files(
+                db,
+                user,
+                pid,
+                query_str,
+                mode=search_mode,
+                path_prefix=str(arguments.get("path_prefix") or "") or None,
+                is_regex=bool(arguments.get("is_regex")),
+                limit=limit_int,
+            )
         if action == "read_file":
+            from services.ai_project_code_intel import format_numbered_lines
+
             f = ai_project_service.read_project_file(db, user, pid, str(arguments.get("path") or ""))
-            return {"project_id": pid, "path": f.path, "content": f.content, "size_bytes": f.size_bytes}
+            s_raw = arguments.get("start_line")
+            e_raw = arguments.get("end_line")
+            s_line = int(s_raw) if isinstance(s_raw, int) else None
+            e_line = int(e_raw) if isinstance(e_raw, int) else None
+            if s_line is not None or e_line is not None:
+                ausschnitt = format_numbered_lines(f.content or "", start_line=s_line, end_line=e_line)
+                return {
+                    "project_id": pid,
+                    "path": f.path,
+                    "size_bytes": f.size_bytes,
+                    **ausschnitt,
+                }
+            return {
+                "project_id": pid,
+                "path": f.path,
+                "content": f.content,
+                "size_bytes": f.size_bytes,
+                "total_lines": len((f.content or "").splitlines()),
+            }
         if action == "write_file":
             if not permission_service.has_global_permission(db, user, "ai.coding.use"):
                 raise AiActionValidationError("Programmierarbeiten und Code-Änderungen sind für diesen Benutzer nicht freigegeben (ai.coding.use)")
@@ -407,17 +459,32 @@ def projekt_werkzeug(
             if isinstance(raw_edits, list) and raw_edits:
                 for item in raw_edits:
                     if isinstance(item, dict):
-                        find_s = str(item.get("find") if item.get("find") is not None else item.get("target", ""))
-                        replace_s = str(item.get("replace") if item.get("replace") is not None else item.get("replacement", ""))
-                        edits_list.append({"find": find_s, "replace": replace_s})
+                        edit_entry: dict = {
+                            "replace": str(item.get("replace") if item.get("replace") is not None else item.get("replacement", "")),
+                        }
+                        if item.get("start_line") is not None and item.get("end_line") is not None:
+                            edit_entry["start_line"] = int(item["start_line"])
+                            edit_entry["end_line"] = int(item["end_line"])
+                        else:
+                            edit_entry["find"] = str(item.get("find") if item.get("find") is not None else item.get("target", ""))
+                        edits_list.append(edit_entry)
             else:
-                find_val = arguments.get("find") if arguments.get("find") is not None else arguments.get("target")
+                s_raw = arguments.get("start_line")
+                e_raw = arguments.get("end_line")
                 replace_val = arguments.get("replace") if arguments.get("replace") is not None else arguments.get("replacement")
-                if find_val is not None:
+                if isinstance(s_raw, int) and isinstance(e_raw, int):
                     edits_list.append({
-                        "find": str(find_val),
+                        "start_line": s_raw,
+                        "end_line": e_raw,
                         "replace": str(replace_val if replace_val is not None else ""),
                     })
+                else:
+                    find_val = arguments.get("find") if arguments.get("find") is not None else arguments.get("target")
+                    if find_val is not None:
+                        edits_list.append({
+                            "find": str(find_val),
+                            "replace": str(replace_val if replace_val is not None else ""),
+                        })
 
             if not edits_list:
                 raise AiActionValidationError("Keine Ersetzungen angegeben. Nutze 'find' und 'replace' oder eine Liste unter 'edits'.")

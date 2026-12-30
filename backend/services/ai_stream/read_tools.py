@@ -524,6 +524,30 @@ def _werkzeug_ausfuehren(
     # Zeitumstellung. Hier, weil auch die Sprachwege und `AiToolResult` diesen
     # Wert bekommen.
     wert = ai_lage.ortszeit_anhaengen(wert, zone)
+    if (
+        call.name == "project_workspace"
+        and isinstance(wert, dict)
+        and isinstance(wert.get("content"), str)
+        and isinstance(wert.get("path"), str)
+    ):
+        pfad_low = wert["path"].lower().replace("\\", "/")
+        dateiname = pfad_low.rsplit("/", 1)[-1]
+        if not (
+            dateiname == ".env"
+            or dateiname.startswith(".env.")
+            or "secret" in dateiname
+            or "credential" in dateiname
+            or dateiname.endswith((".pem", ".key"))
+        ):
+            from services.ai_redaction import redact_code_secrets_only
+
+            roh_content = wert["content"]
+            rest = _ergebnis_schwaerzen(
+                {k: v for k, v in wert.items() if k != "content"},
+                freitext=False,
+            )
+            rest["content"] = redact_code_secrets_only(roh_content)
+            return rest, None
     return _ergebnis_schwaerzen(wert, freitext=call.name in _FREITEXT_WERKZEUGE), None
 
 

@@ -683,11 +683,17 @@ def set_context_policy(
 def _memory_search_status(db: Session) -> AiMemorySearchStatus:
     from services import ai_embedding_service
 
+    cfg = ai_embedding_service.konfiguration(db)
     return AiMemorySearchStatus(
-        fallback=ai_embedding_service.rueckfall(db) or "off",
+        fallback=cfg["fallback"],
         available=ai_embedding_service.zugaenge_mit_schluessel(db),
         local_ready=ai_embedding_service.lokal_bereit(),
         ready=ai_embedding_service.is_ready(),
+        mode=cfg["mode"],
+        provider_id=cfg["provider_id"],
+        model=cfg["model"],
+        active_model=ai_embedding_service.aktives_modell(db=db),
+        providers=ai_embedding_service.verfuegbare_anbieter(db),
     )
 
 
@@ -706,29 +712,51 @@ def set_memory_search_policy(
     actor: User = Depends(require_global("panel.settings.write")),
     _: None = Depends(verify_csrf),
 ) -> AiMemorySearchStatus:
-    """Wählt, bei wem die Bedeutungssuche ohne lokales Modell rechnen darf.
-
-    Eine Datenschutzentscheidung und keine Komfortfrage: gewählt gehen
-    Gedächtnistexte, Skillbeschreibungen und Chatfragen im Klartext an Google
-    oder OpenAI, auch wenn im Chat ein anderer Anbieter gewählt ist. Deshalb
-    Standard aus, deshalb im Audit.
-
-    Ein Anbieter ohne aktiven Zugang darf trotzdem gewählt werden: der
-    Betreiber trägt den Schlüssel vielleicht erst danach ein. Die Antwort
-    sagt über ``available`` und ``ready``, ob gerade gerechnet werden kann.
-    """
+    """Konfiguriert Modus (lokal zuerst / nur lokal / nur Anbieter), Provider und Modell."""
+    from models import AiProvider
     from services import ai_embedding_service
 
-    gewaehlt = ai_embedding_service.set_rueckfall(
-        None if payload.fallback == "off" else payload.fallback, db
-    )
+    if payload.mode is not None:
+        provider_id = payload.provider_id
+        model = (payload.model or "").strip() or None
+        if payload.mode != "local_only" and provider_id is not None:
+            prov = db.get(AiProvider, provider_id)
+            if prov is None or not prov.enabled or prov.provider_kind not in ai_embedding_service.EMBEDDING_FAEHIGE_ARTEN:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Gewaehlter Anbieter ist nicht aktiv oder unterstuetzt keine Embeddings.",
+                )
+        if payload.mode == "provider_only" and (provider_id is None or not model):
+            raise HTTPException(
+                status_code=400,
+                detail="Im Modus 'provider_only' muessen Anbieter und Embedding-Modell gewaehlt sein.",
+            )
+        cfg = ai_embedding_service.set_konfiguration(
+            db,
+            mode=payload.mode,
+            provider_id=None if payload.mode == "local_only" else provider_id,
+            model=None if payload.mode == "local_only" else model,
+        )
+        details: dict = {
+            "mode": cfg["mode"],
+            "provider_id": cfg["provider_id"],
+            "model": cfg["model"],
+        }
+    elif payload.fallback is not None:
+        gewaehlt = ai_embedding_service.set_rueckfall(
+            None if payload.fallback == "off" else payload.fallback, db
+        )
+        details = {"fallback": gewaehlt or "off"}
+    else:
+        raise HTTPException(status_code=400, detail="Weder 'mode' noch 'fallback' angegeben.")
+
     audit_service.record_privileged_action(
         db,
         user_id=actor.id,
         action="ai.memory_search.fallback.updated",
         target_type="panel_setting",
         target_id=None,
-        details={"fallback": gewaehlt or "off"},
+        details=details,
     )
     db.commit()
     return _memory_search_status(db)

@@ -188,9 +188,23 @@ export const providersApi = {
     method: 'PUT', body: JSON.stringify({ compaction_percent: percent }),
   }),
   getMemorySearchPolicy: () => api<AiMemorySearchPolicy>('/ai/settings/memory-search'),
-  setMemorySearchPolicy: (fallback: AiMemorySearchFallback) =>
+  setMemorySearchPolicy: (
+    payloadOrFallback:
+      | AiMemorySearchFallback
+      | {
+          fallback?: AiMemorySearchFallback
+          mode?: 'local_first' | 'local_only' | 'provider_only'
+          provider_id?: number | null
+          model?: string | null
+        },
+  ) =>
     api<AiMemorySearchPolicy>('/ai/settings/memory-search', {
-      method: 'PUT', body: JSON.stringify({ fallback }),
+      method: 'PUT',
+      body: JSON.stringify(
+        typeof payloadOrFallback === 'string'
+          ? { fallback: payloadOrFallback }
+          : payloadOrFallback,
+      ),
     }),
   getWorkerPolicy: () => api<AiWorkerPolicy>('/ai/settings/worker'),
   setWorkerPolicy: (

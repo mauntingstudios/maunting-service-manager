@@ -224,25 +224,34 @@ class AiContextPolicyStatus(BaseModel):
 MemorySearchFallback = Literal["off", "google", "openai"]
 
 
+MemorySearchMode = Literal["local_first", "local_only", "provider_only"]
+
+
+class AiEmbeddingProviderOption(BaseModel):
+    id: int
+    name: str
+    provider_kind: str
+
+
 class AiMemorySearchUpdate(BaseModel):
-    fallback: MemorySearchFallback
+    fallback: MemorySearchFallback | None = None
+    mode: MemorySearchMode | None = None
+    provider_id: int | None = None
+    model: str | None = Field(default=None, max_length=200)
 
 
 class AiMemorySearchStatus(BaseModel):
-    """Womit die Bedeutungssuche rechnet — und ob sie das Haus verlassen darf.
-
-    ``fallback`` ist der Anbieter, bei dem ohne lokales Modell gerechnet werden
-    darf (Standard "off"). ``available`` nennt die Rückfallanbieter mit aktivem
-    Zugang und Schlüssel — ein gewählter ohne Zugang rechnet nicht.
-    ``local_ready`` sagt, ob das lokale Modell da ist; dann bewirkt die Wahl
-    nichts. ``ready`` ist das Ergebnis aus allem, dieselbe Antwort wie
-    `memory_search_ready`.
-    """
+    """Womit die Bedeutungssuche rechnet — und ob sie das Haus verlassen darf."""
 
     fallback: MemorySearchFallback
     available: list[Literal["google", "openai"]]
     local_ready: bool
     ready: bool
+    mode: MemorySearchMode = "local_only"
+    provider_id: int | None = None
+    model: str | None = None
+    active_model: str | None = None
+    providers: list[AiEmbeddingProviderOption] = Field(default_factory=list)
 
 
 from services import ai_worker_limits

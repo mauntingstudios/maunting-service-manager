@@ -120,9 +120,26 @@ RUECKFALL_MODELLE: dict[str, str] = {
 # Bedeutung, und nichts meldete es.
 _TAG_MAX = 64
 
-# Panel-Einstellung: bei welchem Anbieter `encode` ohne lokales Modell rechnen
-# darf, ein Schlüssel aus `RUECKFALL_MODELLE` oder "off". Fehlt der Eintrag,
-# heißt das "off".
+# Panel-Einstellungen fuer die Bedeutungssuche:
+# - `ai_embedding_mode`: "local_first" | "local_only" | "provider_only"
+# - `ai_embedding_provider_id`: ID eines aktiven `AiProvider` (leer = keiner / legacy)
+# - `ai_embedding_model`: vom Betreiber gewaehltes Embedding-Modell beim Anbieter
+MODE_SCHLUESSEL = "ai_embedding_mode"
+PROVIDER_ID_SCHLUESSEL = "ai_embedding_provider_id"
+MODELL_SCHLUESSEL = "ai_embedding_model"
+EMBEDDING_MODI = ("local_first", "local_only", "provider_only")
+EMBEDDING_FAEHIGE_ARTEN = frozenset({
+    "openai",
+    "google",
+    "openrouter",
+    "mistral",
+    "azure_openai",
+    "custom",
+})
+
+# Alt-Einstellung: bei welchem Anbieter `encode` ohne lokales Modell rechnen
+# darf, ein Schlüssel aus `RUECKFALL_MODELLE` oder "off". Bleibt fuer
+# Abwaertskompatibilitaet erhalten, solange keine `provider_id` gesetzt ist.
 RUECKFALL_SCHLUESSEL = "ai_embedding_fallback"
 
 # Der Vorgänger, ein Ja/Nein nur für Google, stand einen Tag lang in new-feat.
@@ -249,7 +266,98 @@ def set_rueckfall(anbieter: str | None, db: Session) -> str | None:
     if anbieter is not None and anbieter not in RUECKFALL_MODELLE:
         raise ValueError(f"unbekannter Rückfallanbieter: {anbieter}")
     PanelSettingsService.set(RUECKFALL_SCHLUESSEL, anbieter or "off", db=db)
+    if anbieter is None:
+        PanelSettingsService.set(MODE_SCHLUESSEL, "local_only", db=db)
+    else:
+        PanelSettingsService.set(MODE_SCHLUESSEL, "local_first", db=db)
     return anbieter
+
+
+def konfiguration(db: Session | None = None) -> dict[str, Any]:
+    """Liefert den aktuellen Embedding-Modus samt optionalem Anbieter und Modell."""
+    from services.panel_settings_service import PanelSettingsService
+
+    alt_fallback = rueckfall(db)
+    raw_mode = PanelSettingsService.get(MODE_SCHLUESSEL, "", db=db).strip().lower()
+    if raw_mode in EMBEDDING_MODI:
+        mode = raw_mode
+    else:
+        mode = "local_first" if alt_fallback is not None else "local_only"
+
+    raw_pid = PanelSettingsService.get(PROVIDER_ID_SCHLUESSEL, "", db=db).strip()
+    provider_id: int | None = None
+    if raw_pid:
+        try:
+            parsed = int(raw_pid)
+            if parsed > 0:
+                provider_id = parsed
+        except ValueError:
+            provider_id = None
+
+    raw_model = PanelSettingsService.get(MODELL_SCHLUESSEL, "", db=db).strip()
+    model = raw_model or None
+
+    return {
+        "mode": mode,
+        "provider_id": provider_id,
+        "model": model,
+        "fallback": alt_fallback or "off",
+    }
+
+
+def set_konfiguration(
+    db: Session,
+    *,
+    mode: str,
+    provider_id: int | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Speichert Modus, Provider-ID und konkretes Embedding-Modell."""
+    from services.panel_settings_service import PanelSettingsService
+
+    if mode not in EMBEDDING_MODI:
+        raise ValueError(f"Unbekannter Embedding-Modus: {mode}")
+    PanelSettingsService.set(MODE_SCHLUESSEL, mode, db=db)
+    PanelSettingsService.set(
+        PROVIDER_ID_SCHLUESSEL, str(provider_id) if provider_id else "", db=db
+    )
+    clean_model = (model or "").strip()
+    PanelSettingsService.set(MODELL_SCHLUESSEL, clean_model, db=db)
+    # Alt-Schluessel konsistent nachziehen, damit aeltere Aufrufer synchron bleiben.
+    if mode == "local_only":
+        PanelSettingsService.set(RUECKFALL_SCHLUESSEL, "off", db=db)
+    elif provider_id:
+        from models import AiProvider
+
+        prov = db.get(AiProvider, provider_id)
+        if prov is not None and prov.provider_kind in RUECKFALL_MODELLE:
+            PanelSettingsService.set(RUECKFALL_SCHLUESSEL, prov.provider_kind, db=db)
+    return konfiguration(db)
+
+
+def verfuegbare_anbieter(db: Session) -> list[dict[str, Any]]:
+    """Alle aktivierten, embedding-faehigen Provider (inkl. OpenRouter, Mistral, Custom)."""
+    from models import AiProvider
+
+    rows = (
+        db.query(AiProvider)
+        .filter(
+            AiProvider.enabled.is_(True),
+            AiProvider.provider_kind.in_(EMBEDDING_FAEHIGE_ARTEN),
+        )
+        .order_by(AiProvider.id.asc())
+        .all()
+    )
+    ergebnis: list[dict[str, Any]] = []
+    for row in rows:
+        if row.provider_kind != "custom" and row.operator_api_key_encrypted is None:
+            continue
+        ergebnis.append({
+            "id": int(row.id),
+            "name": str(row.name or row.provider_kind),
+            "provider_kind": str(row.provider_kind),
+        })
+    return ergebnis
 
 
 def lokal_bereit() -> bool:
@@ -266,34 +374,21 @@ def lokal_bereit() -> bool:
 
 
 def is_ready() -> bool:
-    """Kann die Bedeutungssuche gerade rechnen? Einschließlich Ladefehlern.
-
-    Der Unterschied zu ``is_available``: dort zählt nur, was auf der Platte und
-    im Interpreter liegt, hier zählt zusätzlich, ob das Laden zuletzt
-    gescheitert ist. Beschädigte Gewichte bestehen ``is_available`` nämlich —
-    die Dateien sind ja da — und scheitern erst in ``from_pretrained``. Genau
-    dieser Fall war bisher nirgends sichtbar außer als eine Warnzeile im Log
-    beim ersten Versuch; der Betreiber sah an keiner Stelle, dass sein
-    Gedächtnis seither ohne Bedeutungssuche arbeitet.
-
-    Geladen wird hier nichts — die Antwort muss auch in einem GET billig sein.
-    Ist die Frist des Fehlschlags abgelaufen, entscheidet wieder allein, was im
-    Verzeichnis liegt: der nächste Abruf wird es ohnehin erneut versuchen.
-
-    Ein Rückfallzugang zählt nur, wenn der Betreiber ihn gewählt hat.
-    """
-    if lokal_bereit():
-        return True
+    """Kann die Bedeutungssuche gerade rechnen? Einschließlich Ladefehlern."""
     try:
-        anbieter = rueckfall()
-        if anbieter is None:
-            return False
         from database import SessionLocal
 
         with SessionLocal() as db:
-            return anbieter in zugaenge_mit_schluessel(db)
+            cfg = konfiguration(db)
+            if cfg["mode"] == "provider_only":
+                return _rueckfall_zugang(db) is not None
+            if lokal_bereit():
+                return True
+            if cfg["mode"] == "local_only":
+                return False
+            return _rueckfall_zugang(db) is not None
     except Exception:
-        return False
+        return lokal_bereit()
 
 
 def _load():
@@ -402,24 +497,29 @@ def encode_ueber_anbieter(
         import numpy as np
 
         url = f"{base_url.rstrip('/')}/embeddings"
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload: dict[str, Any] = {
             "model": clean_model,
             "input": texts,
             "dimensions": EMBEDDING_DIMENSIONS,
         }
 
-        def _send(c: Any) -> Any:
-            return c.post(url, headers=headers, json=payload, timeout=30.0)
+        def _send(c: Any, body: dict[str, Any]) -> Any:
+            return c.post(url, headers=headers, json=body, timeout=30.0)
 
         if client is not None:
-            resp = _send(client)
+            resp = _send(client, payload)
+            if resp.status_code == 400 and "dimension" in (resp.text or "").lower():
+                body_no_dim = {"model": clean_model, "input": texts}
+                resp = _send(client, body_no_dim)
         else:
             with httpx.Client() as temp_c:
-                resp = _send(temp_c)
+                resp = _send(temp_c, payload)
+                if resp.status_code == 400 and "dimension" in (resp.text or "").lower():
+                    body_no_dim = {"model": clean_model, "input": texts}
+                    resp = _send(temp_c, body_no_dim)
 
         if resp.status_code != 200:
             logger.warning(
@@ -511,42 +611,92 @@ def _tag(anbieter: str, modell: str) -> str:
     return f"{anbieter}:{modell}"[:_TAG_MAX]
 
 
-def _rueckfall_zugang(db: Session | None) -> tuple[str, str, str, str] | None:
-    """Anbieter, Schlüssel, Adresse und Modell des gewählten Rückfalls, oder ``None``.
+def _anbieter_base_url(zugang: Any) -> str:
+    """Loest die OpenAI-kompatible Basis-URL fuer `/embeddings` auf."""
+    from services import ai_provider_registry
 
-    ``None`` auch dann, wenn der Betreiber keinen Rückfall gewählt hat — das
-    ist die eine Stelle, an der die Wahl wirkt; `encode`, `aktives_modell` und
-    damit jeder Aufrufer gehen hier durch. Gerechnet wird in der Sitzung des
-    Aufrufers, sonst in einer eigenen.
-    """
-    try:
-        anbieter = rueckfall(db)
+    custom_url = (getattr(zugang, "base_url", None) or "").strip()
+    if custom_url:
+        return custom_url.rstrip("/")
+    kind = str(getattr(zugang, "provider_kind", "") or "")
+    if kind == "openrouter":
+        return "https://openrouter.ai/api/v1"
+    if kind == "google":
+        return "https://generativelanguage.googleapis.com/v1beta/openai"
+    if kind == "mistral":
+        return "https://api.mistral.ai/v1"
+    if kind == "openai":
+        return "https://api.openai.com/v1"
+    info = ai_provider_registry.anbieter(kind)
+    return (getattr(info, "base_url", "") or "").rstrip("/")
+
+
+def _zugang_aus_id(db: Session, provider_id: int, model: str | None) -> tuple[str, str, str, str] | None:
+    """Laedt einen explizit gewaehlten Embedding-Provider samt gewaehltem Modell."""
+    from models import AiProvider
+    from services import ai_provider_service
+
+    zugang = db.get(AiProvider, provider_id)
+    if zugang is None or not zugang.enabled:
+        return None
+    kind = str(zugang.provider_kind or "")
+    if kind not in EMBEDDING_FAEHIGE_ARTEN:
+        return None
+    key = ai_provider_service.resolve_api_key(db, zugang, 0) or ""
+    if not key and kind != "custom":
+        return None
+    base_url = _anbieter_base_url(zugang)
+    if not base_url:
+        return None
+    eff_model = (model or "").strip()
+    if not eff_model:
+        if zugang.default_model and "embed" in zugang.default_model.lower():
+            eff_model = zugang.default_model.strip()
+        elif kind in RUECKFALL_MODELLE:
+            eff_model = RUECKFALL_MODELLE[kind]
+    if not eff_model:
+        return None
+    return kind, key, base_url, eff_model
+
+
+def _rueckfall_zugang(db: Session | None) -> tuple[str, str, str, str] | None:
+    """Anbieter, Schlüssel, Adresse und Modell des gewählten Anbieters, oder ``None``."""
+    def _aufloesen(s: Session) -> tuple[str, str, str, str] | None:
+        cfg = konfiguration(s)
+        if cfg["mode"] == "local_only":
+            return None
+        if cfg["provider_id"] is not None:
+            return _zugang_aus_id(s, int(cfg["provider_id"]), cfg["model"])
+        anbieter = rueckfall(s)
         if anbieter is None:
             return None
-        if db is not None:
-            zugang = _zugang(db, anbieter)
-        else:
-            from database import SessionLocal
-
-            with SessionLocal() as eigene:
-                zugang = _zugang(eigene, anbieter)
+        zugang = _zugang(s, anbieter)
         return None if zugang is None else (anbieter, *zugang)
+
+    try:
+        if db is not None:
+            return _aufloesen(db)
+        from database import SessionLocal
+
+        with SessionLocal() as eigene:
+            return _aufloesen(eigene)
     except Exception:
         return None
 
 
 def aktives_modell(*, db: Session | None = None) -> str | None:
-    """Die Kennung, die `encode` jetzt liefern würde, ohne etwas zu rechnen.
-
-    Gebraucht von `ai_memory_service.indizes_nachziehen` und dem Takt
-    (`ai_gedaechtnis_abruf.nachziehen`): dort muss vor dem Rechnen feststehen,
-    welche gespeicherten Vektoren zum heutigen Modell passen und welche neu
-    müssen. Ändert sich die Quelle zwischen dieser Frage und dem Rechnen,
-    schadet das nicht: gespeichert wird die Kennung aus der `Kodierung`, und
-    der nächste Takt holt den Rest nach.
-    """
+    """Die Kennung, die `encode` jetzt liefern würde, ohne etwas zu rechnen."""
+    try:
+        cfg = konfiguration(db)
+    except Exception:
+        cfg = {"mode": "local_first"}
+    if cfg["mode"] == "provider_only":
+        zugang = _rueckfall_zugang(db)
+        return None if zugang is None else _tag(zugang[0], zugang[3])
     if _load() is not None:
         return MODEL_TAG
+    if cfg["mode"] == "local_only":
+        return None
     zugang = _rueckfall_zugang(db)
     return None if zugang is None else _tag(zugang[0], zugang[3])
 
@@ -615,14 +765,14 @@ def encode(
     """
     if not texts:
         return Kodierung([], MODEL_TAG)
-    model = _load()
+    cfg = konfiguration(db) if (db is not None and not nur_lokal) else {"mode": "local_first"}
+    model = None if (not nur_lokal and cfg["mode"] == "provider_only") else _load()
     zugang: tuple[str, str, str, str] | None = None
     if model is not None:
         modell_tag = MODEL_TAG
     else:
-        if nur_lokal:
+        if nur_lokal or cfg["mode"] == "local_only":
             return None
-        # Rückfall — nur beim Anbieter, den der Betreiber gewählt hat.
         zugang = _rueckfall_zugang(db)
         if zugang is None:
             return None

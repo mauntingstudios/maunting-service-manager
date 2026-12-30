@@ -277,17 +277,32 @@ export interface AiContextPolicy {
 }
 
 export type AiMemorySearchFallback = 'off' | 'google' | 'openai'
+export type AiMemorySearchMode = 'local_first' | 'local_only' | 'provider_only'
+
+export interface AiEmbeddingProviderOption {
+  id: number
+  name: string
+  provider_kind: string
+}
+
+export interface AiMemorySearchUpdatePayload {
+  fallback?: AiMemorySearchFallback
+  mode?: AiMemorySearchMode
+  provider_id?: number | null
+  model?: string | null
+}
 
 /**
- * Bei wem die Bedeutungssuche ohne lokales Modell rechnen darf.
- *
- * `fallback` ist die Wahl des Betreibers (Standard `off`), `available` nennt
- * die Rückfallanbieter mit aktivem Zugang, `local_ready` sagt, ob das lokale
- * Modell läuft, und `ready`, ob die Suche gerade überhaupt rechnen kann.
+ * Konfiguration der Bedeutungssuche: lokales Modell, Anbieter-Ersatz oder nur Anbieter-Modell.
  */
 export interface AiMemorySearchPolicy {
   fallback: AiMemorySearchFallback
   available: Exclude<AiMemorySearchFallback, 'off'>[]
   local_ready: boolean
   ready: boolean
+  mode: AiMemorySearchMode
+  provider_id: number | null
+  model: string | null
+  active_model: string | null
+  providers: AiEmbeddingProviderOption[]
 }

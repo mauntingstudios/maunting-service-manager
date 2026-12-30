@@ -1527,9 +1527,23 @@
       }
     },
     "memorySearch": {
-      "title": "Semantic search without the local model",
-      "description": "Semantic search finds memories and skills across languages. It runs on a local model, and nothing leaves the panel. If that model is missing, it can run with a provider you choose here instead.",
+      "title": "Semantic search & embedding model",
+      "description": "Semantic search finds memories, skills, and code sections across languages. By default it runs on the local model inside the panel; if needed, you can select any configured provider and specific embedding model as fallback or exclusively.",
       "choice": "Fallback when the local model is missing",
+      "modeLabel": "Mode",
+      "modes": {
+        "local_first": "Local first (default)",
+        "local_only": "Local only",
+        "provider_only": "Provider model only"
+      },
+      "providerLabel": "Provider",
+      "selectProvider": "Select provider …",
+      "modelLabel": "Embedding model",
+      "selectModel": "Select model …",
+      "modelPlaceholder": "e.g. text-embedding-3-small",
+      "showAllModels": "Show all catalog models",
+      "onlyEmbeddingModels": "Show embedding models only",
+      "providerOnlyActive": "Search is running exclusively via {{model}}.",
       "options": {
         "off": "Off",
         "google": "Google AI Studio",

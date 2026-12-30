@@ -848,11 +848,14 @@ das Backend ab — dort einmal auf den Dateimanager verweisen."""
 
 
 PROJEKTE_UND_CODING = """\
-Projekte & Coding (`project_workspace`): Details gezielt mit `read_file` lesen \
-und punktgenau per `patch_file` aendern (KISS, keine TODO-Platzhalter, keine \
-externen CDNs/Fonts). Installation und Tests in `run_command` trennen; vor \
-`publish_production` erst `test_project` bestehen. Features auf `singra/...` \
-(`git_branch`) entwickeln; `AGENTS.md`/`README.md` aktuell halten."""
+Projekte & Coding (`project_workspace`): Erst Struktur mit `file_outline` oder \
+`search_files` (`exact` / `semantic`) finden, dann gezielt `read_file` mit \
+`start_line`/`end_line` lesen und punktgenau per `patch_file` (`find`/`replace` \
+oder `start_line`/`end_line`) aendern — `write_file` nur fuer neue Dateien \
+(KISS, keine TODO-Platzhalter, keine externen CDNs/Fonts). Installation und \
+Tests in `run_command` trennen; vor `publish_production` erst `test_project` \
+bestehen. Features auf `singra/...` (`git_branch`) entwickeln; \
+`AGENTS.md`/`README.md` aktuell halten."""
 
 
 BLUEPRINTS = """\
