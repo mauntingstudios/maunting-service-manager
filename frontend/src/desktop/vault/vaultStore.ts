@@ -1398,6 +1398,17 @@ export const useVaultStore = create<VaultState>((set, get) => {
       if (istAbgebrochen()) return false
       try { await ablageLaden(neueBucketId) } catch (err) { still(err, 'vaultStore:ablageLaden') }
       if (istAbgebrochen()) return false
+      // Blinden Besitznachweis fuer den neuen Bucket direkt hinterlegen, damit
+      // der erste blind-sync nach der Rotation nicht unnoetig mit 401 startet.
+      try {
+        await api('/api/vault/blind-register', {
+          method: 'POST',
+          body: JSON.stringify({ bucket_id: neueBucketId, auth_token: neuerAuthToken }),
+        })
+      } catch (err) {
+        still(err, 'vaultStore:rotatePassword.blindRegister')
+      }
+      if (istAbgebrochen()) return false
       set({
         bucketId: neueBucketId,
         bucketAuthToken: neuerAuthToken,
