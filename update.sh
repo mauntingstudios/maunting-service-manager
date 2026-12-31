@@ -2529,7 +2529,7 @@ StandardError=journal
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy -/run/systemd
+ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy -/var/log/caddy -/run/systemd
 
 [Install]
 WantedBy=multi-user.target
@@ -2580,7 +2580,7 @@ StandardError=journal
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/sudo -/etc/caddy -/run/caddy
+ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/sudo -/etc/caddy -/run/caddy -/var/log/caddy -/run/systemd
 
 [Install]
 WantedBy=multi-user.target
@@ -2700,7 +2700,7 @@ fi
 # scheitert das systemd-Namespacing mit ``status=226/NAMESPACE``.
 # ``-``-Praefix laesst systemd fehlende Pfade still ueberspringen.
 # ``-/run/user`` wird fuer die Verbindung zum Rootless Docker Socket benoetigt.
-GOOD_RWP="ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy -/run/systemd"
+GOOD_RWP="ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock -/run/user -/run/sudo -/etc/caddy -/run/caddy -/var/log/caddy -/run/systemd"
 BAD_RWP_1="ReadWritePaths=/opt/msm /etc/systemd/system /run/ufw /var/lib/ufw /etc/ufw /run/ufw.lock"
 BAD_RWP_2="ReadWritePaths=/opt/msm -/etc/ufw -/var/lib/ufw -/run/ufw -/run/ufw.lock"
 
@@ -2725,10 +2725,26 @@ if [[ -f "$PANEL_UNIT" ]]; then
             sed -i 's|^ReadWritePaths=\(.*\)|ReadWritePaths=\1 -/etc/caddy -/run/caddy|' "$PANEL_UNIT"
             UPDATED_RWP=true
         fi
+        if ! grep -qF "-/var/log/caddy" "$PANEL_UNIT"; then
+            sed -i 's|^ReadWritePaths=\(.*\)|ReadWritePaths=\1 -/var/log/caddy|' "$PANEL_UNIT"
+            UPDATED_RWP=true
+        fi
         if ! grep -qF "-/run/systemd" "$PANEL_UNIT"; then
             sed -i 's|^ReadWritePaths=\(.*\)|ReadWritePaths=\1 -/run/systemd|' "$PANEL_UNIT"
             UPDATED_RWP=true
         fi
+    fi
+fi
+
+WORKER_UNIT="/etc/systemd/system/msm-worker.service"
+if [[ -f "$WORKER_UNIT" ]]; then
+    if ! grep -qF "-/var/log/caddy" "$WORKER_UNIT"; then
+        sed -i 's|^ReadWritePaths=\(.*\)|ReadWritePaths=\1 -/var/log/caddy|' "$WORKER_UNIT"
+        UPDATED_RWP=true
+    fi
+    if ! grep -qF "-/run/systemd" "$WORKER_UNIT"; then
+        sed -i 's|^ReadWritePaths=\(.*\)|ReadWritePaths=\1 -/run/systemd|' "$WORKER_UNIT"
+        UPDATED_RWP=true
     fi
 fi
 

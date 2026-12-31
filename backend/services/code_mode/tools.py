@@ -18,9 +18,16 @@ from services.ai_proposal_service import (
     execute_autonomously,
     proposal_response,
 )
+from services import ai_worker_limits
 from services.ai_redaction import redact_sensitive_text
+from services.ai_stream.lifecycle import _werkzeug_signatur
 from services.ai_stream.read_tools import _ergebnis_schwaerzen, werkzeugergebnis_umschlag
-from services.ai_stream.types import _FREITEXT_WERKZEUGE
+from services.ai_stream.types import (
+    MAX_GLEICHE_AUFRUFE,
+    MAX_GLEICHE_POLLING_AUFRUFE,
+    POLLING_WERKZEUGE,
+    _FREITEXT_WERKZEUGE,
+)
 from services.ai_tool_registry import (
     ALWAYS_CONFIRM_TOOLS,
     ASK_TOOLS,
@@ -168,12 +175,21 @@ def execute_code_mode_script(
     guardian: GuardianKontext | None = None,
     aufgabe: AufgabenKontext | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    tool_signatures: dict[str, int] | None = None,
 ) -> CodeModeExecutionOutcome:
     """Fuehrt ein `execute`-Skript in der Sandbox aus und routet jeden `tool.call` durch MSM-Gates."""
     by_name = {entry.name: entry for entry in catalog}
     outcome = CodeModeExecutionOutcome(ok=False)
     correlation_id = str(uuid4())
     rpc_count = 0
+    in_script_counts: dict[str, int] = {}
+
+    try:
+        same_limit = ai_worker_limits.max_gleiche_aufrufe()
+        polling_limit = ai_worker_limits.max_polling_aufrufe()
+    except Exception:
+        same_limit = MAX_GLEICHE_AUFRUFE
+        polling_limit = MAX_GLEICHE_POLLING_AUFRUFE
 
     def _handle_rpc(method: str, params: dict[str, Any]) -> Any:
         nonlocal rpc_count
@@ -212,6 +228,30 @@ def execute_code_mode_script(
                 "ok": False,
                 "error": f"Werkzeug '{tool_name}' existiert nicht oder ist fuer dieses Konto nicht erlaubt.",
             }
+
+        # Schleifenerkennung gemaess Betreiber-Limits (`ai_worker_limits`),
+        # analog zur Legacy-Schleife in `lifecycle._runde_filtern`.
+        if (
+            tool_signatures is not None
+            and tool_name not in ASK_TOOLS
+            and tool_name != "wait_until"
+        ):
+            sig = _werkzeug_signatur(tool_name, arguments)
+            limit = polling_limit if tool_name in POLLING_WERKZEUGE else same_limit
+            prior = tool_signatures.get(sig, 0)
+            local = in_script_counts.get(sig, 0)
+            if prior >= limit or local >= limit:
+                seen = max(prior, local)
+                outcome.executed_calls.append({"tool": tool_name, "ok": False, "error": "loop_limit"})
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Dieser Aufruf lief mit genau diesen Argumenten bereits in {seen} "
+                        "Runden/Wiederholungen und liefert nichts Neues. Analysiere die Ursache, "
+                        "waehle einen anderen Ansatz oder berichte dem Benutzer ehrlich ueber das Hindernis."
+                    ),
+                }
+            in_script_counts[sig] = local + 1
 
         # Interaktive / Park-Werkzeuge: pro `execute`-Skript hoechstens eine Park-Aktion
         # (mehrere Desktop-Calls derselben Runde bleiben gemeinsam erlaubt).
@@ -415,11 +455,16 @@ def execute_code_mode_script(
             })
             return redacted
 
-    raw_sandbox = run_sandboxed_code(
-        code=code,
-        on_rpc=_handle_rpc,
-        timeout_seconds=timeout_seconds,
-    )
+    try:
+        raw_sandbox = run_sandboxed_code(
+            code=code,
+            on_rpc=_handle_rpc,
+            timeout_seconds=timeout_seconds,
+        )
+    finally:
+        if tool_signatures is not None:
+            for sig in in_script_counts:
+                tool_signatures[sig] = tool_signatures.get(sig, 0) + 1
     outcome.ok = bool(raw_sandbox.get("ok"))
     saw_freitext = any(bool(c.get("freitext")) for c in outcome.executed_calls)
     outcome.result = _ergebnis_schwaerzen(raw_sandbox.get("result"), freitext=saw_freitext)

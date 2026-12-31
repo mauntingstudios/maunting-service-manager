@@ -973,18 +973,20 @@ def test_prompt_entschlackung_capability_gating_und_2026_grounding() -> None:
 
 
 def test_websuche_und_rueckfragen_regeln() -> None:
-    """WEBSUCHE, RUECKFRAGEN, ERMESSEN und FORMAT decken Recherche, Frageblock und Vergleichskarten ab."""
+    """WEBSUCHE, RUECKFRAGEN, PROJEKTE_UND_CODING und FORMAT decken Recherche, Verbot nachgelagerter Fragebloecke, QA und Vergleichskarten ab."""
     voll = ai_prompt.build()
     assert "web_search`/`read_web_page`" in voll
     assert "time_range" in voll
     assert "Exakte Modellnamen" in voll
     assert "unbestaetigte Snippets" in voll
-    assert "Blockierende Einzelfrage (`options`" in voll
-    assert "Nachgelagerter Frageblock (`questions`" in voll
-    assert "vollstaendige erste Empfehlung oder Antwort im Text" in voll
-    assert "keinen Frageblock bei banalen Faktenfragen" in voll
-    assert "blockierende Vorab-Fragen vor dem Handeln" in voll
-    assert "nachgelagerte Verfeinerungs-Fragebloecke" in voll
+    assert "ausschliesslich **vor** dem Handeln" in voll
+    assert "Haenge **niemals** ein `ask_user` oder einen Frageblock" in voll
+    assert "runde, abgeschlossene Antwort ohne Doppelarbeit" in voll
+    assert "Nachgelagerter Frageblock" not in voll
+    assert "nachgelagerte Verfeinerungs-Fragebloecke" not in voll
+    assert "configure_preview" in ai_prompt.PROJEKTE_UND_CODING
+    assert "preview_inspect" in ai_prompt.PROJEKTE_UND_CODING
+    assert "test_project" in ai_prompt.PROJEKTE_UND_CODING
     assert "```cards" in voll
     assert "Block-Sprache" in voll
     assert "keine Bild-URLs" in voll.lower() or "erfinde niemals eine Bild-URL" in voll

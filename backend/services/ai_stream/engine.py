@@ -1192,6 +1192,7 @@ async def segment_ausfuehren(run_id: str, *, client: httpx.AsyncClient | None = 
                     rundentext=rundentext,
                     provider_messages=provider_messages,
                     zustand=zustand,
+                    tool_signatures=signaturen,
                 )
                 if cm_res.geparkt:
                     geparkt = True

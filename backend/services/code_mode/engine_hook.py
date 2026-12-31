@@ -161,6 +161,7 @@ async def execute_code_mode_round(
     rundentext: str,
     provider_messages: list[dict[str, Any]],
     zustand: dict[str, Any],
+    tool_signatures: dict[str, int] | None = None,
 ) -> CodeModeRoundResult:
     """Fuehrt alle `search`/`execute`-Aufrufe einer Runde aus und haengt Tool-Antworten an."""
     result = CodeModeRoundResult()
@@ -225,6 +226,7 @@ async def execute_code_mode_round(
                 guardian=guardian,
                 aufgabe=aufgabe,
                 timeout_seconds=timeout_s,
+                tool_signatures=tool_signatures,
             )
             result.underlying_calls.extend(outcome.executed_calls)
             result.pending_questions.extend(outcome.pending_questions)

@@ -191,9 +191,10 @@ def build_allowed_catalog(
         erlaubt = erlaubt - DESKTOP_TOOLS - stdio_mcp_names
 
     # Meta-Tools selbst niemals rekursiv im Katalog anbieten.
+    # `execute_server_action` ist der Voice-Dispatcher und gehoert nicht in den Code Mode.
     from services.code_mode.tools import CODE_MODE_TOOL_NAMES
 
-    erlaubt = erlaubt - CODE_MODE_TOOL_NAMES - {"find_tools"}
+    erlaubt = erlaubt - CODE_MODE_TOOL_NAMES - {"find_tools", "execute_server_action"}
 
     builtin_by_name: dict[str, dict[str, Any]] = {}
     for item in provider_tool_definitions():
