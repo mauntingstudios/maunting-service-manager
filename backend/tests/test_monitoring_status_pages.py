@@ -1179,6 +1179,9 @@ def test_caddy_status_vhost_and_installer_disable_access_logging_with_output_dis
         assert "apply-status)" in text, name
         assert "remove-status)" in text, name
         assert 'status_${PAGE_ID}.conf' in text, name
+        assert "ensure_caddy_log_ownership()" in text, name
+        assert "validate_caddyfile()" in text, name
+        assert "su -s /bin/sh caddy -c" in text, name
     assert "output discard" in updater
 
 

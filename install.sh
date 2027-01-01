@@ -3224,6 +3224,7 @@ set -eu
 STAGING_DIR="/opt/msm/caddy-staging"
 CADDY_CONF_DIR="/etc/caddy/conf.d"
 CADDYFILE="/etc/caddy/Caddyfile"
+CADDY_LOG_DIR="/var/log/caddy"
 if [ $# -eq 0 ]; then
     printf 'msm-caddy: refused disallowed invocation (no args)\n' >&2
     exit 1
@@ -3237,6 +3238,22 @@ validate_server_id() {
             exit 1
             ;;
     esac
+}
+ensure_caddy_log_ownership() {
+    if [ -d "$CADDY_LOG_DIR" ] && id caddy >/dev/null 2>&1; then
+        chown -R caddy:caddy "$CADDY_LOG_DIR" 2>/dev/null || true
+    fi
+}
+validate_caddyfile() {
+    ensure_caddy_log_ownership
+    rc=0
+    if id caddy >/dev/null 2>&1 && command -v su >/dev/null 2>&1; then
+        su -s /bin/sh caddy -c "caddy validate --config '$CADDYFILE' --adapter caddyfile" 2>&1 || rc=$?
+    else
+        caddy validate --config "$CADDYFILE" --adapter caddyfile 2>&1 || rc=$?
+    fi
+    ensure_caddy_log_ownership
+    return "$rc"
 }
 case "$ACTION" in
     apply)
@@ -3264,7 +3281,7 @@ case "$ACTION" in
         mv -f "$TMP_FILE" "$TARGET_FILE"
         if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
             VAL_OUTPUT=""
-            if ! VAL_OUTPUT=$(caddy validate --config "$CADDYFILE" --adapter caddyfile 2>&1); then
+            if ! VAL_OUTPUT=$(validate_caddyfile); then
                 printf 'msm-caddy: caddy validate failed for server %s: %s\n' "$SERVER_ID" "$VAL_OUTPUT" >&2
                 rm -f "$TARGET_FILE"
                 exit 1
@@ -3287,7 +3304,7 @@ case "$ACTION" in
         rm -f "${CADDY_CONF_DIR}/app_${SERVER_ID}.conf"
         rm -f "${STAGING_DIR}/app_${SERVER_ID}.conf"
         if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
-            caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
+            validate_caddyfile >/dev/null 2>&1 || true
         fi
         if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet caddy 2>/dev/null; then
             systemctl reload caddy 2>/dev/null || true
@@ -3321,7 +3338,7 @@ case "$ACTION" in
         mv -f "$TMP_FILE" "$TARGET_FILE"
         if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
             VAL_OUTPUT=""
-            if ! VAL_OUTPUT=$(caddy validate --config "$CADDYFILE" --adapter caddyfile 2>&1); then
+            if ! VAL_OUTPUT=$(validate_caddyfile); then
                 printf 'msm-caddy: caddy validate failed for status page %s: %s\n' "$PAGE_ID" "$VAL_OUTPUT" >&2
                 rm -f "$TARGET_FILE"
                 exit 1
@@ -3344,7 +3361,7 @@ case "$ACTION" in
         rm -f "${CADDY_CONF_DIR}/status_${PAGE_ID}.conf"
         rm -f "${STAGING_DIR}/status_${PAGE_ID}.conf"
         if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
-            caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || true
+            validate_caddyfile >/dev/null 2>&1 || true
         fi
         if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet caddy 2>/dev/null; then
             systemctl reload caddy 2>/dev/null || true
@@ -3356,7 +3373,7 @@ case "$ACTION" in
     reload)
         if [ -f "$CADDYFILE" ] && command -v caddy >/dev/null 2>&1; then
             VAL_OUTPUT=""
-            if ! VAL_OUTPUT=$(caddy validate --config "$CADDYFILE" --adapter caddyfile 2>&1); then
+            if ! VAL_OUTPUT=$(validate_caddyfile); then
                 printf 'msm-caddy: caddy validate failed during reload: %s\n' "$VAL_OUTPUT" >&2
                 exit 1
             fi
